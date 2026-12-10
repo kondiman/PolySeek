@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14   # apple silicon-runner (kortere kø); appen bygges stadig til intel (x86_64)
+    runs-on: macos-15   # apple silicon-runner (kortere kø end intel); appen bygges stadig til intel (x86_64)
     steps:
       - uses: actions/checkout@v4
 
