@@ -50,6 +50,19 @@ struct SearchCriteria {
     }
 }
 
+/// hvor mange filer der var, og hvor mange der overlevede hvert filter
+struct RankStats {
+    var sources = 0
+    var files = 0
+    var audio = 0        // wav/aiff/flac/mp3 i det hele taget
+    var accepted = 0     // i de valgte formater og bitrate
+    var named = 0        // hvor artist/album/title også passer
+
+    var summary: String {
+        "\(sources) sources · \(files) files · \(audio) audio · \(accepted) in chosen formats · \(named) matching the names"
+    }
+}
+
 enum Ranking {
     static let maxResults = 25
     private static let imageExts: Set<String> = ["jpg", "jpeg", "png"]
@@ -65,25 +78,36 @@ enum Ranking {
     }
 
     private static func ext(of f: SearchFile) -> String {
+        // filnavnet er det sikreste; extension-feltet bruges kun, hvis navnet ikke har en
+        let fromName = (f.filename.replacingOccurrences(of: "\\", with: "/") as NSString).pathExtension.lowercased()
+        if !fromName.isEmpty { return fromName }
         if let e = f.`extension`, !e.isEmpty { return e.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
-        return (f.filename as NSString).pathExtension.lowercased()
+        return ""
     }
 
-    /// Soulseek bruger \ som skilletegn
+    /// Soulseek bruger normalt \ som skilletegn, men nogle klienter sender /
     private static func split(_ path: String) -> (dir: String, name: String) {
-        if let r = path.range(of: "\\", options: .backwards) {
+        if let r = path.range(of: "\\", options: .backwards) ?? path.range(of: "/", options: .backwards) {
             return (String(path[..<r.lowerBound]), String(path[r.upperBound...]))
         }
         return ("", path)
     }
 
     private static func lastComponent(_ dir: String) -> String {
-        dir.split(separator: "\\").last.map(String.init) ?? dir
+        dir.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? dir
     }
 
     private static func containsAll(_ hay: String, _ needles: [String]) -> Bool {
-        let h = " " + normalize(hay) + " "
-        return needles.allSatisfy { h.contains(" " + $0 + " ") || h.contains($0) }
+        let h = normalize(hay)
+        return needles.allSatisfy { h.contains($0) }
+    }
+
+    /// mindst halvdelen af ordene (til løsere match, fx "computer world" mod "computerwelt")
+    private static func containsMost(_ hay: String, _ needles: [String]) -> Bool {
+        guard !needles.isEmpty else { return true }
+        let h = normalize(hay)
+        let hits = needles.filter { h.contains($0) }.count
+        return Double(hits) >= Double(needles.count) / 2
     }
 
     private static func accepted(_ f: SearchFile, _ c: SearchCriteria) -> AudioFormat? {
@@ -144,11 +168,27 @@ enum Ranking {
 
     // MARK: Rangering
 
-    static func rank(_ responses: [SearchResponse], _ c: SearchCriteria) -> [Match] {
-        c.track.trimmingCharacters(in: .whitespaces).isEmpty ? albums(responses, c) : tracks(responses, c)
+    static func rank(_ responses: [SearchResponse], _ c: SearchCriteria) -> (matches: [Match], stats: RankStats) {
+        var st = RankStats()
+        st.sources = responses.count
+        for r in responses {
+            for f in r.files ?? [] {
+                st.files += 1
+                if AudioFormat.from(ext: ext(of: f)) != nil { st.audio += 1 }
+                if accepted(f, c) != nil { st.accepted += 1 }
+            }
+        }
+        let m = c.track.trimmingCharacters(in: .whitespaces).isEmpty ? albums(responses, c) : tracks(responses, c)
+        st.named = m.reduce(0) { $0 + $1.trackCount }
+        return (m, st)
     }
 
     private static func albums(_ responses: [SearchResponse], _ c: SearchCriteria) -> [Match] {
+        let strict = albums(responses, c, loose: false)
+        return strict.isEmpty ? albums(responses, c, loose: true) : strict
+    }
+
+    private static func albums(_ responses: [SearchResponse], _ c: SearchCriteria, loose: Bool) -> [Match] {
         let artistT = tokens(c.artist), albumT = tokens(c.album)
 
         struct Group { var audio: [SearchFile] = []; var images: [SearchFile] = []; let resp: SearchResponse; let dir: String }
@@ -166,10 +206,12 @@ enum Ranking {
                 }
             }
             for g in byDir.values where !g.audio.isEmpty {
-                // Mappen skal handle om albummet, og kunstneren skal findes i stien eller filnavnene
-                guard albumT.isEmpty || containsAll(g.dir, albumT) else { continue }
+                // albummet skal kunne genkendes i stien (mappe eller filnavne), kunstneren et sted i stien
+                let names = g.dir + " " + g.audio.prefix(3).map(\.filename).joined(separator: " ")
+                let albumOK = loose ? containsMost(names, albumT) : (albumT.isEmpty || containsAll(names, albumT))
+                guard albumOK else { continue }
                 let artistOK = artistT.isEmpty || containsAll(g.dir, artistT) ||
-                    g.audio.contains { containsAll($0.filename, artistT) }
+                    g.audio.contains { containsAll($0.filename, artistT) } || (loose && containsMost(names, artistT))
                 guard artistOK else { continue }
                 groups.append(g)
             }

@@ -39,6 +39,8 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var results: [Match] = []
+    /// hvor svarene forsvandt, hvis listen blev tom
+    @Published private(set) var lastStats: RankStats?
     @Published private(set) var jobs: [DownloadJob] = []
 
     // Albumlisten fra MusicBrainz
@@ -127,15 +129,37 @@ final class AppModel: ObservableObject {
                 phase = .searching(seconds: min(secs, Self.searchSeconds), sources: sources)
                 if s.isComplete || secs > Self.searchSeconds + 6 { break }
             }
-            let responses = try await api.responses(id)
+            // hent svarene; gem dem rå, så en tom liste kan fejlsøges
+            var raw = try await api.responsesRaw(id)
+            var responses = (try? JSONDecoder().decode([SearchResponse].self, from: raw)) ?? []
+            if responses.isEmpty {
+                raw = try await api.searchWithResponsesRaw(id)
+                responses = (try? JSONDecoder().decode(SearchState.self, from: raw))?.responses ?? []
+            }
+            saveLastSearch(raw)
             await api.deleteSearch(id)
-            results = Ranking.rank(responses, criteria)
+            let ranked = Ranking.rank(responses, criteria)
+            results = ranked.matches
+            lastStats = ranked.stats
             fieldsUsed = true
             phase = .done(sources: responses.count, seconds: Int(Date().timeIntervalSince(started)))
         } catch {
             await api.deleteSearch(id)
             phase = .failed("search failed: \(error.localizedDescription)")
         }
+    }
+
+    private func saveLastSearch(_ data: Data) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PolySeek", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: dir.appendingPathComponent("last-search.json"))
+    }
+
+    func showLastSearch() {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PolySeek/last-search.json")
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: Hentning – dobbeltklik på en linje

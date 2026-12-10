@@ -321,7 +321,16 @@ private struct AlbumsSection: View {
             .padding(.leading, 14)
         case .done(let sources, _):
             if model.results.isEmpty {
-                Message(text: "no matches in the chosen formats among \(sources) sources")
+                VStack(alignment: .leading, spacing: 6) {
+                    Message(text: "no matches among \(sources) sources")
+                    if let st = model.lastStats {
+                        Text(st.summary).font(Theme.font(11)).foregroundColor(Theme.faint)
+                            .padding(.leading, 14).textSelection(.enabled)
+                    }
+                    Button("show raw answers in finder") { model.showLastSearch() }
+                        .buttonStyle(.plain).font(Theme.font(11, .semibold))
+                        .padding(.leading, 14)
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 5) {
