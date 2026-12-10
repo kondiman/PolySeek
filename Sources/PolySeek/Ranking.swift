@@ -115,14 +115,15 @@ enum Ranking {
         if AudioFormat.from(ext: ext(of: f)) == .mp3 {
             return "\(f.bitRate ?? 0) kbps"
         }
+        // kort som i listen: 16/44.1 eller 24/96
         var parts: [String] = []
-        if let d = f.bitDepth, d > 0 { parts.append("\(d) bit") }
+        if let d = f.bitDepth, d > 0 { parts.append("\(d)") }
         if let r = f.sampleRate, r > 0 {
             let khz = Double(r) / 1000
-            let s = khz == khz.rounded() ? String(Int(khz)) : String(format: "%.1f", khz).replacingOccurrences(of: ".", with: ",")
-            parts.append("\(s) kHz")
+            parts.append(khz == khz.rounded() ? String(Int(khz)) : String(format: "%.1f", khz))
         }
-        return parts.isEmpty ? "lossless" : parts.joined(separator: " / ")
+        if parts.count == 1, f.bitDepth == nil { return parts[0] + " khz" }
+        return parts.isEmpty ? "lossless" : parts.joined(separator: "/")
     }
 
     private static func formatName(_ f: SearchFile) -> String {

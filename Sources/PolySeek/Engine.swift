@@ -14,10 +14,10 @@ final class Engine: ObservableObject {
 
         var text: String {
             switch self {
-            case .stopped: return "Ikke forbundet"
-            case .starting: return "Starter motoren …"
-            case .loggingIn: return "Logger ind på Soulseek …"
-            case .online: return "Forbundet"
+            case .stopped: return "not connected"
+            case .starting: return "starting engine …"
+            case .loggingIn: return "logging in …"
+            case .online: return "connected"
             case .failed(let why): return why
             }
         }
@@ -27,7 +27,6 @@ final class Engine: ObservableObject {
     private(set) var client: SlskdClient?
 
     static let httpPort = 5039          // kun på 127.0.0.1
-    static let soulseekPort = 50300     // åbn denne TCP-port i routeren for de bedste forbindelser
 
     private var process: Process?
     private var stopping = false
@@ -48,11 +47,11 @@ final class Engine: ObservableObject {
 
     /// Den mest sigende fejllinje fra motorens log.
     func lastLogError() -> String {
-        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return "ingen log" }
+        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return "no log" }
         let clean = text.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
         let lines = clean.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let keys = ["rror", "xception", "atal", "nvalid", "denied", "not writable", "failed", "Failed", "refused"]
-        let hit = lines.last(where: { l in keys.contains { l.contains($0) } }) ?? lines.last ?? "ingen log"
+        let hit = lines.last(where: { l in keys.contains { l.contains($0) } }) ?? lines.last ?? "no log"
         return String(hit.prefix(160))
     }
 
@@ -78,22 +77,22 @@ final class Engine: ObservableObject {
         return k
     }
 
-    func start(username: String, password: String) async {
+    func start(username: String, password: String, settings: AppSettings) async {
         stop()
         stopping = false
         generation += 1
         let gen = generation
         guard let bin = binary else {
-            status = .failed("Motoren (slskd) mangler i appen – byg med build.sh")
+            status = .failed("engine (slskd) missing – build with build.sh")
             return
         }
         status = .starting
 
-        // Spørg om adgang til Skrivebordet i PolySeeks eget navn, før motoren skal skrive dér
-        let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        let probe = desktop.appendingPathComponent(".polyseek-adgangstest")
+        // Opret download-mappen og spørg om adgang i PolySeeks eget navn, før motoren skal skrive dér
+        try? fm.createDirectory(at: settings.downloadFolder, withIntermediateDirectories: true)
+        let probe = settings.downloadFolder.appendingPathComponent(".polyseek-test")
         if (try? Data().write(to: probe)) == nil {
-            status = .failed("Ingen adgang til Skrivebordet – tillad PolySeek i Systemindstillinger › Anonymitet og sikkerhed › Filer og mapper")
+            status = .failed("no access to " + settings.downloadDisplay + " – choose another folder in settings")
             return
         }
         try? fm.removeItem(at: probe)
@@ -103,7 +102,7 @@ final class Engine: ObservableObject {
             try fm.createDirectory(at: appDir.appendingPathComponent("incomplete"), withIntermediateDirectories: true)
             killStale()
             let config = appDir.appendingPathComponent("slskd.yml")
-            try writeConfig(to: config, username: username, password: password)
+            try writeConfig(to: config, username: username, password: password, settings: settings)
 
             let p = Process()
             p.executableURL = bin
@@ -122,14 +121,14 @@ final class Engine: ObservableObject {
                     // Kun hvis det er den motor, der kører nu – ikke en gammel, vi selv har lukket
                     guard let self = self, self.process === proc, !self.stopping else { return }
                     self.process = nil
-                    self.status = .failed("Motoren stoppede: " + self.lastLogError())
+                    self.status = .failed("engine stopped: " + self.lastLogError())
                 }
             }
             try p.run()
             process = p
             try? String(p.processIdentifier).write(to: pidFile, atomically: true, encoding: .utf8)
         } catch {
-            status = .failed("Kunne ikke starte motoren: \(error.localizedDescription)")
+            status = .failed("could not start engine: \(error.localizedDescription)")
             return
         }
 
@@ -143,7 +142,7 @@ final class Engine: ObservableObject {
             if process == nil || gen != generation { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        guard ready else { status = .failed("Motoren svarer ikke: " + lastLogError()); return }
+        guard ready else { status = .failed("engine not responding: " + lastLogError()); return }
 
         status = .loggingIn
         for _ in 0..<60 {
@@ -156,7 +155,7 @@ final class Engine: ObservableObject {
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         guard gen == generation else { return }
-        status = .failed("Kunne ikke logge ind: " + lastLogError())
+        status = .failed("login failed: " + lastLogError())
     }
 
     func stop() {
@@ -205,20 +204,23 @@ final class Engine: ObservableObject {
         try? fm.removeItem(at: pidFile)
     }
 
-    private func writeConfig(to url: URL, username: String, password: String) throws {
+    private func writeConfig(to url: URL, username: String, password: String, settings: AppSettings) throws {
         func q(_ s: String) -> String {
             "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
-        let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask)[0].path
+        var shares = ""
+        if settings.shareEnabled, let share = settings.shareFolder {
+            shares = "shares:\n  directories:\n    - \(q(share.path))\n"
+        }
         let yml = """
         # Skrevet af PolySeek ved hver start – ret indstillinger i appen.
         soulseek:
           username: \(q(username))
           password: \(q(password))
-          listen_port: \(Self.soulseekPort)
+          listen_port: \(settings.port)
           description: "PolySeek"
         directories:
-          downloads: \(q(desktop))
+          downloads: \(q(settings.downloadFolder.path))
           incomplete: \(q(appDir.appendingPathComponent("incomplete").path))
         web:
           port: \(Self.httpPort)
@@ -232,7 +234,7 @@ final class Engine: ObservableObject {
                 role: administrator
                 cidr: "127.0.0.1/32,::1/128"
         """
-        try yml.write(to: url, atomically: true, encoding: .utf8)
+        try (yml + "\n" + shares).write(to: url, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }

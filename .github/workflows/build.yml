@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Byg PolySeek.app (Intel + Apple Silicon, med slskd)
+      - name: Byg PolySeek.app (Intel, med slskd)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SLSKD_VERSION: ${{ github.event.inputs.slskd_version || 'latest' }}
