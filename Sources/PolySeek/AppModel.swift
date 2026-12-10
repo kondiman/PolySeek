@@ -1,0 +1,266 @@
+import Foundation
+import AppKit
+import Combine
+
+/// Én hentning, som PolySeek styrer (op til 5 kører ad gangen, resten venter).
+struct DownloadJob: Identifiable {
+    enum State: Equatable { case waiting, active, done, failed(String) }
+
+    let id = UUID()
+    let match: Match
+    let folder: URL              // mappen på Skrivebordet
+    let folderExisted: Bool      // fandtes mappen før? Så slettes kun vores egne filer
+    var state: State = .waiting
+    var transferIDs: [String] = []
+    var doneFiles = 0
+    var bytes: Int64 = 0
+    var speed: Double = 0
+
+    var totalFiles: Int { match.files.count }
+    var progress: Double { match.totalBytes > 0 ? min(1, Double(bytes) / Double(match.totalBytes)) : 0 }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    enum Phase: Equatable { case idle, searching(seconds: Int, sources: Int), done(sources: Int, seconds: Int), failed(String) }
+
+    // Søgefelter
+    @Published var artist = "" { didSet { if artist != oldValue { artistChanged() } } }
+    @Published var album = ""
+    @Published var track = ""
+
+    // Kvalitet
+    @Published var formats: Set<AudioFormat> {
+        didSet { UserDefaults.standard.set(formats.map(\.rawValue), forKey: "formats") }
+    }
+    @Published var minKbps: Int {
+        didSet { UserDefaults.standard.set(minKbps, forKey: "minKbps") }
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var results: [Match] = []
+    @Published private(set) var jobs: [DownloadJob] = []
+
+    // Albumlisten fra MusicBrainz
+    @Published private(set) var albumSuggestions: [MBAlbum] = []
+    @Published private(set) var loadingAlbums = false
+
+    @Published var showLogin = false
+    let engine = Engine()
+
+    static let searchSeconds = 10
+    static let maxParallel = 5
+
+    private var albumTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    private var engineSink: AnyCancellable?
+    private var booted = false
+
+    init() {
+        let saved = UserDefaults.standard.stringArray(forKey: "formats")?.compactMap(AudioFormat.init(rawValue:)) ?? []
+        formats = saved.isEmpty ? Set(AudioFormat.allCases) : Set(saved)
+        let k = UserDefaults.standard.integer(forKey: "minKbps")
+        minKbps = [160, 192, 320].contains(k) ? k : 320
+        // Når motorens status skifter, skal vinduet også opdateres
+        engineSink = engine.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    // MARK: Start
+
+    func boot() async {
+        guard !booted else { return }
+        booted = true
+        if let login = Keychain.load() {
+            await engine.start(username: login.username, password: login.password)
+        } else {
+            showLogin = true
+        }
+    }
+
+    func saveLogin(username: String, password: String) async {
+        Keychain.save(username: username, password: password)
+        showLogin = false
+        await engine.start(username: username, password: password)
+    }
+
+    var canSearch: Bool {
+        if case .searching = phase { return false }
+        return engine.status == .online && !artist.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: Søgning – venter hele tiden og viser så kun den færdige, rangerede liste
+
+    func search() async {
+        guard canSearch, let api = engine.client else { return }
+        let criteria = SearchCriteria(artist: artist, album: album, track: track, formats: formats, minKbps: minKbps)
+        let id = UUID().uuidString.lowercased()
+        results = []
+        phase = .searching(seconds: 0, sources: 0)
+        let started = Date()
+        do {
+            try await api.startSearch(SearchRequest(
+                id: id, searchText: criteria.queryText, searchTimeout: Self.searchSeconds * 1000,
+                responseLimit: 500, fileLimit: 25_000, filterResponses: true, minimumResponseFileCount: 1))
+
+            var sources = 0
+            while true {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                let s = try await api.searchState(id)
+                sources = s.responseCount ?? sources
+                let secs = Int(Date().timeIntervalSince(started))
+                phase = .searching(seconds: min(secs, Self.searchSeconds), sources: sources)
+                if s.isComplete || secs > Self.searchSeconds + 6 { break }
+            }
+            let responses = try await api.responses(id)
+            await api.deleteSearch(id)
+            results = Ranking.rank(responses, criteria)
+            phase = .done(sources: responses.count, seconds: Int(Date().timeIntervalSince(started)))
+        } catch {
+            await api.deleteSearch(id)
+            phase = .failed("Søgningen mislykkedes: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Hentning – dobbeltklik på en linje
+
+    func download(_ m: Match) {
+        // Samme album fra samme kilde kun én gang
+        if jobs.contains(where: { $0.match.username == m.username && $0.match.title == m.title && $0.state != .done }) { return }
+        // Motoren lægger filerne i en mappe på Skrivebordet med samme navn som kildens mappe
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        let parts = (m.files.first?.filename ?? "").split(separator: "\\").map(String.init)
+        let folderName = parts.count >= 2 ? parts[parts.count - 2] : m.title
+        let folder = desktop.appendingPathComponent(folderName, isDirectory: true)
+        let existed = FileManager.default.fileExists(atPath: folder.path)
+        jobs.append(DownloadJob(match: m, folder: folder, folderExisted: existed))
+        pump()
+    }
+
+    /// Starter ventende hentninger, så længe der er færre end 5 aktive.
+    private func pump() {
+        guard let api = engine.client else { return }
+        let active = jobs.filter { $0.state == .active }.count
+        var free = Self.maxParallel - active
+        for i in jobs.indices where free > 0 && jobs[i].state == .waiting {
+            jobs[i].state = .active
+            free -= 1
+            let job = jobs[i]
+            Task {
+                do {
+                    try await api.enqueue(user: job.match.username,
+                                          files: job.match.files.map { DownloadRequestFile(filename: $0.filename, size: $0.size) })
+                } catch {
+                    self.update(job.id) { $0.state = .failed("Kilden afviste") }
+                    self.pump()
+                }
+            }
+        }
+        startPolling()
+    }
+
+    /// Stop: annullér hos motoren og læg det hentede i papirkurven.
+    func stop(_ job: DownloadJob) {
+        let current = jobs.first(where: { $0.id == job.id }) ?? job
+        jobs.removeAll { $0.id == job.id }
+        if current.state == .done { pump(); return }   // færdige fjernes bare fra listen
+        guard let api = engine.client else { return }
+        Task {
+            // Find alle overførsler for dette album og stop dem
+            if let all = try? await api.downloads() {
+                let names = Set(current.match.files.map(\.filename))
+                for u in all where u.username == current.match.username {
+                    for d in u.directories ?? [] {
+                        for f in d.files ?? [] where names.contains(f.filename) {
+                            await api.cancel(user: u.username, id: f.id)
+                        }
+                    }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            self.trash(current)
+            self.pump()
+        }
+    }
+
+    func clearFinished() {
+        jobs.removeAll { if case .done = $0.state { return true }; return false }
+    }
+
+    private func trash(_ job: DownloadJob) {
+        let fm = FileManager.default
+        if !job.folderExisted {
+            if fm.fileExists(atPath: job.folder.path) { try? fm.trashItem(at: job.folder, resultingItemURL: nil) }
+        } else {
+            for f in job.match.files {
+                let name = f.filename.split(separator: "\\").last.map(String.init) ?? f.filename
+                let url = job.folder.appendingPathComponent(name)
+                if fm.fileExists(atPath: url.path) { try? fm.trashItem(at: url, resultingItemURL: nil) }
+            }
+        }
+    }
+
+    private func update(_ id: UUID, _ change: (inout DownloadJob) -> Void) {
+        if let i = jobs.firstIndex(where: { $0.id == id }) { change(&jobs[i]) }
+    }
+
+    // MARK: Fremskridt
+
+    private func startPolling() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while true {
+                guard let self = self else { return }
+                let busy = self.jobs.contains { $0.state == .active || $0.state == .waiting }
+                if !busy { self.pollTask = nil; return }
+                await self.refreshProgress()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func refreshProgress() async {
+        guard let api = engine.client, let all = try? await api.downloads() else { return }
+        for i in jobs.indices where jobs[i].state == .active {
+            let names = Set(jobs[i].match.files.map(\.filename))
+            var files: [TransferFile] = []
+            for u in all where u.username == jobs[i].match.username {
+                for d in u.directories ?? [] { files += (d.files ?? []).filter { names.contains($0.filename) } }
+            }
+            guard !files.isEmpty else { continue }
+            let succeeded = files.filter { $0.state.contains("Succeeded") }
+            let badWords = ["Errored", "Rejected", "Cancelled", "TimedOut", "Failed", "Aborted"]
+            let failed = files.filter { f in badWords.contains { word in f.state.contains(word) } }
+            jobs[i].transferIDs = files.map(\.id)
+            jobs[i].doneFiles = succeeded.count
+            jobs[i].bytes = files.reduce(0) { $0 + ($1.bytesTransferred ?? 0) }
+            jobs[i].speed = files.filter { !$0.state.contains("Completed") }.reduce(0) { $0 + ($1.averageSpeed ?? 0) }
+            if succeeded.count + failed.count >= jobs[i].totalFiles {
+                jobs[i].state = failed.isEmpty ? .done : .failed("\(failed.count) af \(jobs[i].totalFiles) fejlede")
+                jobs[i].speed = 0
+            }
+        }
+        pump()
+    }
+
+    // MARK: Albumliste
+
+    private func artistChanged() {
+        albumTask?.cancel()
+        albumSuggestions = []
+        let name = artist.trimmingCharacters(in: .whitespaces)
+        guard name.count >= 2 else { loadingAlbums = false; return }
+        albumTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)   // vent til man er færdig med at skrive
+            guard !Task.isCancelled, let self = self else { return }
+            self.loadingAlbums = true
+            let list = (try? await MusicBrainz.albums(for: name)) ?? []
+            guard !Task.isCancelled else { return }
+            self.albumSuggestions = list
+            self.loadingAlbums = false
+        }
+    }
+
+    func shutdown() {
+        engine.stop()
+    }
+}
