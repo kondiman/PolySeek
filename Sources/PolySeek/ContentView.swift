@@ -421,7 +421,9 @@ struct DownloadsPanel: View {
                 HStack(spacing: 8) {
                     Circle().fill(statusColor).frame(width: 8, height: 8)
                     Text(model.engine.status.text).font(.system(size: 12, weight: .medium)).foregroundColor(Theme.muted)
+                        .lineLimit(2).textSelection(.enabled)
                     if case .failed = model.engine.status {
+                        Button("Vis log") { model.engine.openLog() }.controlSize(.small)
                         Button("Log ind …") { model.showLogin = true }.controlSize(.small)
                     }
                     Spacer()

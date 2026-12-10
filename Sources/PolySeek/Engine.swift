@@ -31,6 +31,7 @@ final class Engine: ObservableObject {
 
     private var process: Process?
     private var stopping = false
+    private var generation = 0          // så en gammel opstart ikke blander sig i en ny
     private let fm = FileManager.default
 
     private var appDir: URL {
@@ -38,6 +39,22 @@ final class Engine: ObservableObject {
             .appendingPathComponent("PolySeek/slskd", isDirectory: true)
     }
     private var pidFile: URL { appDir.appendingPathComponent("slskd.pid") }
+    var logURL: URL { appDir.appendingPathComponent("slskd.log") }
+
+    func openLog() {
+        if fm.fileExists(atPath: logURL.path) { NSWorkspace.shared.open(logURL) }
+        else { NSWorkspace.shared.open(appDir) }
+    }
+
+    /// Den mest sigende fejllinje fra motorens log.
+    func lastLogError() -> String {
+        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return "ingen log" }
+        let clean = text.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+        let lines = clean.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let keys = ["rror", "xception", "atal", "nvalid", "denied", "not writable", "failed", "Failed", "refused"]
+        let hit = lines.last(where: { l in keys.contains { l.contains($0) } }) ?? lines.last ?? "ingen log"
+        return String(hit.prefix(160))
+    }
 
     /// Den slskd, der passer til Mac'ens processor.
     private var binary: URL? {
@@ -64,11 +81,23 @@ final class Engine: ObservableObject {
     func start(username: String, password: String) async {
         stop()
         stopping = false
+        generation += 1
+        let gen = generation
         guard let bin = binary else {
             status = .failed("Motoren (slskd) mangler i appen – byg med build.sh")
             return
         }
         status = .starting
+
+        // Spørg om adgang til Skrivebordet i PolySeeks eget navn, før motoren skal skrive dér
+        let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        let probe = desktop.appendingPathComponent(".polyseek-adgangstest")
+        if (try? Data().write(to: probe)) == nil {
+            status = .failed("Ingen adgang til Skrivebordet – tillad PolySeek i Systemindstillinger › Anonymitet og sikkerhed › Filer og mapper")
+            return
+        }
+        try? fm.removeItem(at: probe)
+
         do {
             try fm.createDirectory(at: appDir, withIntermediateDirectories: true)
             try fm.createDirectory(at: appDir.appendingPathComponent("incomplete"), withIntermediateDirectories: true)
@@ -83,17 +112,17 @@ final class Engine: ObservableObject {
             var env = ProcessInfo.processInfo.environment
             env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
             p.environment = env
-            let logURL = appDir.appendingPathComponent("slskd.log")
             fm.createFile(atPath: logURL.path, contents: nil)
             if let log = try? FileHandle(forWritingTo: logURL) {
                 p.standardOutput = log
                 p.standardError = log
             }
-            p.terminationHandler = { [weak self] _ in
+            p.terminationHandler = { [weak self] proc in
                 Task { @MainActor in
-                    guard let self = self, !self.stopping else { return }
-                    self.status = .failed("Motoren stoppede uventet – se slskd.log")
+                    // Kun hvis det er den motor, der kører nu – ikke en gammel, vi selv har lukket
+                    guard let self = self, self.process === proc, !self.stopping else { return }
                     self.process = nil
+                    self.status = .failed("Motoren stoppede: " + self.lastLogError())
                 }
             }
             try p.run()
@@ -111,13 +140,14 @@ final class Engine: ObservableObject {
         var ready = false
         for _ in 0..<120 {
             if await c.ping() { ready = true; break }
-            if process == nil { return }
+            if process == nil || gen != generation { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        guard ready else { status = .failed("Motoren svarer ikke – se slskd.log"); return }
+        guard ready else { status = .failed("Motoren svarer ikke: " + lastLogError()); return }
 
         status = .loggingIn
         for _ in 0..<60 {
+            if process == nil || gen != generation { return }
             if let s = try? await c.server(), s.isLoggedIn == true {
                 status = .online
                 watchConnection()
@@ -125,7 +155,8 @@ final class Engine: ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        status = .failed("Kunne ikke logge ind – tjek brugernavn og adgangskode")
+        guard gen == generation else { return }
+        status = .failed("Kunne ikke logge ind: " + lastLogError())
     }
 
     func stop() {

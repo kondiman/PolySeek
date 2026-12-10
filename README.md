@@ -1,4 +1,4 @@
-# PolySeek 0.1
+# PolySeek 0.2
 
 Enkel Soulseek-søgning i PolyPlay-stil. Du søger på kunstner, album og evt. track. PolySeek venter ca. 10 sekunder, samler alle svar og viser så én færdig liste med de bedste match. Listen hopper ikke rundt undervejs.
 
