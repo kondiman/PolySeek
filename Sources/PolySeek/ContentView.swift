@@ -1,97 +1,177 @@
 import SwiftUI
 import AppKit
 
+/// vinduet: header · search · albums · downloads – i polyplays look (960 × 800)
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            SearchPanel()
-                .zIndex(10)                 // albumlisten skal ligge over resultaterne
-            Rectangle().fill(Theme.line).frame(height: 1)
-            ResultsArea()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            DownloadsPanel()
+        VStack(alignment: .leading, spacing: 0) {
+            Header()
+                .padding(.top, 34)
+            HLine().padding(.top, 18)
+            SearchSection()
+                .padding(.top, 22)
+                .zIndex(10)                       // albumlisten skal ligge over resten
+            HLine().padding(.top, 18)
+            AlbumsSection()
+                .padding(.top, 22)
+                .frame(maxHeight: .infinity, alignment: .top)
+            HLine().padding(.top, 16)
+            DownloadsSection()
+                .padding(.top, 18)
         }
-        .background(Theme.window)
-        .foregroundColor(Theme.ink)
-        .preferredColorScheme(.light)
-        .sheet(isPresented: $model.showLogin) { LoginView() }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 24)
+        .frame(width: PolySeekApp.size.width, height: PolySeekApp.size.height, alignment: .topLeading)
+        .background(Theme.front.ignoresSafeArea())
+        .foregroundColor(Theme.text)
+        .sheet(isPresented: $model.showSettings) { SettingsView() }
         .task { await model.boot() }
     }
 }
 
-// MARK: - Søgepanel
+// MARK: - header
 
-struct SearchPanel: View {
+private struct Header: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 14) {
-            Field(label: "Kunstner", text: $model.artist)
-                .frame(minWidth: 150)
-            AlbumField()
-                .frame(minWidth: 170)
-            Field(label: "Track", text: $model.track, placeholder: "Valgfrit")
-                .frame(minWidth: 120)
-            FormatToggles()
-            BitrateKnob()
-            Button {
-                Task { await model.search() }
-            } label: {
-                Label("Søg", systemImage: "magnifyingglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .padding(.horizontal, 8)
+        HStack(alignment: .center, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("poly seek").font(Theme.font(28, .medium)).fixedSize()
+                Text("soulseek search").font(Theme.font(12)).foregroundColor(Theme.secondary).fixedSize()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.green)
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!model.canSearch)
+            .frame(width: 240, alignment: .leading)
+            Vents()
+            Spacer(minLength: 16)
+            Button { model.showSettings = true } label: {
+                HStack(spacing: 8) {
+                    SquareKey(on: false)
+                    Text("settings").font(Theme.font(11)).fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("settings … (⌘,)")
+            Spacer().frame(width: 22)
+            Lamp(on: model.engine.status == .online)
+                .help(model.engine.status.text)
+            Text("on").font(Theme.font(11, .medium)).padding(.leading, 10).fixedSize()
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 16)
-        .background(Theme.panel)
     }
 }
 
-struct Field: View {
+// MARK: - search
+
+private struct SearchSection: View {
+    @EnvironmentObject private var model: AppModel
+
+    private var searching: Bool { if case .searching = model.phase { return true } else { return false } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(text: "search")
+            HStack(alignment: .top, spacing: 12) {
+                SearchField(label: "artist", text: $model.artist, clearsOnFocus: true)
+                    .frame(maxWidth: .infinity)
+                AlbumField()
+                    .frame(maxWidth: .infinity)
+                SearchField(label: "title", text: $model.track, placeholder: "optional")
+                    .frame(maxWidth: .infinity)
+                    .layoutPriority(-1)
+                keys
+            }
+        }
+    }
+
+    private var keys: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            KeyBankFrame {
+                formatKey("wav", .lossless, "wav and aiff")
+                formatKey("flac", .flac, "flac")
+                formatKey("mp3", .mp3, "mp3")
+                ConsoleKey(legend: .symbol("magnifyingglass"), lit: searching, accessibility: "search") {
+                    Task { await model.search() }
+                }
+                .disabled(!model.canSearch)
+                .opacity(model.canSearch || searching ? 1 : 0.45)
+            }
+            // min. bitrate: tre dioder centreret under mp3
+            HStack(spacing: 0) {
+                ForEach([160, 192, 320], id: \.self) { v in
+                    Button { model.minKbps = v } label: {
+                        VStack(spacing: 3) {
+                            LED(on: model.minKbps == v)
+                            Text("\(v)").font(Theme.font(9)).foregroundColor(Theme.secondary)
+                        }
+                        .frame(width: 19)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("minimum \(v) kbps")
+                }
+            }
+            .frame(width: KeyBankMetrics.capW)
+            .padding(.leading, 2 + KeyBankMetrics.gap + 2 * (KeyBankMetrics.capW + KeyBankMetrics.gap))
+            .opacity(model.formats.contains(.mp3) ? 1 : 0.35)
+            .disabled(!model.formats.contains(.mp3))
+            .help("minimum mp3 bitrate")
+        }
+        .fixedSize()
+    }
+
+    private func formatKey(_ legend: String, _ f: AudioFormat, _ name: String) -> some View {
+        ConsoleKey(legend: .text(legend), lit: model.formats.contains(f), accessibility: name) {
+            var next = model.formats
+            if next.contains(f) { next.remove(f) } else { next.insert(f) }
+            if !next.isEmpty { model.formats = next }
+        }
+    }
+}
+
+/// hvidt felt, lodret centreret ud for tasterne, navnet under på linje med teksten i feltet
+private struct SearchField: View {
+    @EnvironmentObject private var model: AppModel
     let label: String
     @Binding var text: String
     var placeholder = ""
+    var clearsOnFocus = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
-            InputBox(text: $text, placeholder: placeholder)
+            FieldBox(text: $text, placeholder: placeholder, focus: $focused)
+                .padding(.top, (KeyBankMetrics.height - 32) / 2)
+                .onSubmit { Task { await model.search() } }
+            Text(label).font(Theme.font(11)).padding(.leading, 11)
+        }
+        .onChange(of: focused) { f in
+            if f && clearsOnFocus { model.clearFieldsIfUsed() }
         }
     }
 }
 
-struct InputBox: View {
+private struct FieldBox: View {
     @Binding var text: String
     var placeholder = ""
-    var focus: FocusState<Bool>.Binding? = nil
+    var focus: FocusState<Bool>.Binding
 
     var body: some View {
-        Group {
-            if let focus = focus {
-                TextField(placeholder, text: $text).focused(focus)
-            } else {
-                TextField(placeholder, text: $text)
-            }
-        }
-        .textFieldStyle(.plain)
-        .font(.system(size: 14, weight: .medium))
-        .padding(.horizontal, 10)
-        .frame(height: 36)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(white: 0.8), lineWidth: 1))
+        TextField(placeholder, text: $text)
+            .focused(focus)
+            .textFieldStyle(.plain)
+            .font(Theme.font(13))
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: 1).offset(y: 1))
     }
 }
 
-/// Albumfeltet med rullelisten over kunstnerens udgivelser.
-struct AlbumField: View {
+/// albumfeltet med rullelisten over kunstnerens udgivelser (musicbrainz)
+private struct AlbumField: View {
     @EnvironmentObject private var model: AppModel
     @FocusState private var focused: Bool
     @State private var hoveringList = false
@@ -107,26 +187,28 @@ struct AlbumField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            FieldBox(text: $model.album, placeholder: model.albumSuggestions.isEmpty ? "" : "choose or type", focus: $focused)
+                .padding(.top, (KeyBankMetrics.height - 32) / 2)
+                .onSubmit { Task { await model.search() } }
             HStack(spacing: 6) {
-                Text("Album").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
+                Text("album").font(Theme.font(11))
                 if model.loadingAlbums { ProgressView().controlSize(.mini) }
             }
-            InputBox(text: $model.album, placeholder: model.albumSuggestions.isEmpty ? "" : "Vælg eller skriv",
-                     focus: $focused)
+            .padding(.leading, 11)
         }
         .overlay(alignment: .topLeading) {
             if showList {
-                suggestionList
-                    .offset(y: 62)
+                list
+                    .offset(y: (KeyBankMetrics.height - 32) / 2 + 34)
                     .onHover { hoveringList = $0 }
             }
         }
     }
 
-    private var suggestionList: some View {
+    private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
             if filtered.isEmpty {
-                Text("Henter udgivelser …").font(.system(size: 12)).foregroundColor(Theme.muted).padding(12)
+                Text("loading releases …").font(Theme.font(11)).foregroundColor(Theme.secondary).padding(10)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -138,20 +220,20 @@ struct AlbumField: View {
                             }
                         }
                     }
-                    .padding(4)
+                    .padding(.vertical, 4)
                 }
-                .frame(maxHeight: 300)
+                .frame(maxHeight: 288)
             }
         }
-        .frame(width: 320)
+        .frame(width: 300)
         .fixedSize(horizontal: false, vertical: true)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color(red: 0.976, green: 0.976, blue: 0.969)))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(white: 0.78), lineWidth: 1))
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+        .background(RoundedRectangle(cornerRadius: 3).fill(Color(hex: 0xf3f3f1)))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
     }
 }
 
-struct SuggestionRow: View {
+private struct SuggestionRow: View {
     let album: MBAlbum
     let pick: () -> Void
     @State private var hover = false
@@ -159,385 +241,432 @@ struct SuggestionRow: View {
     var body: some View {
         Button(action: pick) {
             HStack(spacing: 8) {
-                Text(album.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Circle().fill(Theme.greenTop).frame(width: 7, height: 7).opacity(hover ? 1 : 0)
+                Text(album.title.lowercased())
+                    .font(Theme.font(12, hover ? .semibold : .regular))
+                    .foregroundColor(hover ? Theme.text : Theme.secondary)
+                    .lineLimit(1)
                 if !album.kind.isEmpty {
-                    Text(album.kind).font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(hover ? Color.white.opacity(0.25) : Theme.bar))
+                    Text(album.kind.lowercased()).font(Theme.font(9.5)).foregroundColor(Theme.faint)
                 }
                 Spacer(minLength: 8)
-                Text(album.year).font(.system(size: 12)).monospacedDigit()
-                    .foregroundColor(hover ? .white : Theme.muted)
+                Text(album.year).font(Theme.font(11)).foregroundColor(Theme.faint).monospacedDigit()
             }
-            .foregroundColor(hover ? .white : Theme.ink)
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 24)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Theme.green : Color.clear))
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
     }
 }
 
-struct FormatToggles: View {
-    @EnvironmentObject private var model: AppModel
+// MARK: - albums
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Format").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
-            HStack(spacing: 3) {
-                ForEach(AudioFormat.allCases) { f in
-                    let on = model.formats.contains(f)
-                    Button {
-                        var next = model.formats
-                        if on { next.remove(f) } else { next.insert(f) }
-                        if !next.isEmpty { model.formats = next }
-                    } label: {
-                        Text(f.rawValue)
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 11)
-                            .frame(height: 30)
-                            .foregroundColor(on ? .white : Color(white: 0.29))
-                            .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.green : Color.clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.line))
-        }
-    }
+private enum Col {
+    static let rank: CGFloat = 22, match: CGFloat = 50, speed: CGFloat = 70, status: CGFloat = 64
 }
 
-/// Mat grå drejeknap: klik skifter mellem 160, 192 og 320 kbps (kun MP3).
-struct BitrateKnob: View {
+private struct AlbumsSection: View {
     @EnvironmentObject private var model: AppModel
-    private let steps = [160, 192, 320]
-
-    var body: some View {
-        let mp3 = model.formats.contains(.mp3)
-        let angle: Double = model.minKbps == 160 ? -60 : (model.minKbps == 192 ? 0 : 60)
-        HStack(spacing: 10) {
-            Button {
-                let i = steps.firstIndex(of: model.minKbps) ?? 2
-                model.minKbps = steps[(i + 1) % steps.count]
-            } label: {
-                ZStack {
-                    Circle().fill(Theme.knob)
-                    Circle().stroke(Color(white: 0.52), lineWidth: 1)
-                    Capsule().fill(Color(white: 0.96)).frame(width: 3, height: 12)
-                        .offset(y: -11)
-                        .rotationEffect(.degrees(angle))
-                }
-                .frame(width: 40, height: 40)
-                .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                .animation(.easeOut(duration: 0.15), value: model.minKbps)
-            }
-            .buttonStyle(.plain)
-            .help("Mindste MP3-bitrate")
-            VStack(alignment: .leading, spacing: 1) {
-                Text("MP3 mindst").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
-                Text("\(model.minKbps) kbps").font(.system(size: 14, weight: .semibold))
-                Text("160 · 192 · 320").font(.system(size: 10)).foregroundColor(Theme.muted)
-            }
-        }
-        .opacity(mp3 ? 1 : 0.35)
-        .disabled(!mp3)
-    }
-}
-
-// MARK: - Resultater
-
-struct ResultsArea: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        switch model.phase {
-        case .idle:
-            Placeholder(text: model.engine.status == .online
-                        ? "Skriv kunstner og album, og tryk Søg."
-                        : model.engine.status.text)
-        case .searching(let secs, let sources):
-            VStack(spacing: 14) {
-                ZStack {
-                    Circle().stroke(Theme.line, lineWidth: 6)
-                    Circle().trim(from: 0, to: CGFloat(secs) / CGFloat(AppModel.searchSeconds))
-                        .stroke(Theme.green, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 1), value: secs)
-                    Text("\(max(0, AppModel.searchSeconds - secs))")
-                        .font(.system(size: 22, weight: .semibold)).monospacedDigit()
-                }
-                .frame(width: 70, height: 70)
-                Text("Samler svar … \(sources) kilder indtil videre")
-                    .font(.system(size: 14)).foregroundColor(Theme.muted)
-                Text("Listen vises samlet, når søgningen er færdig")
-                    .font(.system(size: 12)).foregroundColor(Theme.muted.opacity(0.8))
-            }
-        case .failed(let why):
-            Placeholder(text: why)
-        case .done(let sources, let secs):
-            if model.results.isEmpty {
-                Placeholder(text: "Ingen match i de valgte formater blandt \(sources) kilder.")
-            } else {
-                ResultList(sources: sources, seconds: secs)
-            }
-        }
-    }
-}
-
-struct Placeholder: View {
-    let text: String
-    var body: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle().stroke(Color(white: 0.6), lineWidth: 5).frame(width: 46, height: 46)
-                Circle().fill(Theme.green).frame(width: 16, height: 16)
-            }
-            Text(text).font(.system(size: 14)).foregroundColor(Theme.muted).multilineTextAlignment(.center)
-        }
-        .padding(30)
-    }
-}
-
-struct ResultList: View {
-    @EnvironmentObject private var model: AppModel
-    let sources: Int
-    let seconds: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 14) {
-                Text("\(model.results.count) bedste match").font(.system(size: 20, weight: .semibold))
-                Text("Samlet i \(seconds) sek. fra \(sources) kilder · sorteret efter kvalitet, fuldstændighed og hastighed")
-                    .font(.system(size: 12)).foregroundColor(Theme.muted).lineLimit(1)
-                Spacer()
-                Text("Dobbeltklik for at hente").font(.system(size: 12)).foregroundColor(Theme.muted)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SectionTitle(text: "albums").frame(width: 204, alignment: .leading)
+                Text(info).font(Theme.font(12)).foregroundColor(Theme.faint).lineLimit(1)
+                Spacer(minLength: 12)
+                Text("double-click to download").font(Theme.font(11)).foregroundColor(Theme.secondary)
             }
-            .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 8)
+            .padding(.bottom, 14)
 
             HStack(spacing: 14) {
-                Text("#").frame(width: 24, alignment: .leading)
-                Text("Match").frame(width: 66, alignment: .leading)
-                Text("Album").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Hastighed").frame(width: 90, alignment: .leading)
-                Text("Status").frame(width: 90, alignment: .leading)
+                Text("#").frame(width: Col.rank, alignment: .leading)
+                Text("match").frame(width: Col.match, alignment: .leading)
+                Text("album").frame(maxWidth: .infinity, alignment: .leading)
+                Text("speed").frame(width: Col.speed, alignment: .leading)
+                Text("status").frame(width: Col.status, alignment: .leading)
             }
-            .font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.muted)
-            .padding(.horizontal, 38).padding(.bottom, 6)
+            .font(Theme.font(11, .semibold))
+            .foregroundColor(Theme.secondary)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
 
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(Array(model.results.enumerated()), id: \.element.id) { i, m in
-                        ResultRow(rank: i + 1, match: m)
+            content
+        }
+    }
+
+    private var info: String {
+        switch model.phase {
+        case .done(let sources, let secs): return "\(model.results.count) best of \(sources) sources · \(secs) s"
+        case .searching(_, let sources): return "searching … \(sources) sources so far"
+        default: return ""
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.phase {
+        case .idle:
+            Message(text: model.engine.status == .online ? "type an artist and press search" : model.engine.status.text)
+        case .failed(let why):
+            Message(text: why)
+        case .searching(let secs, _):
+            VStack(alignment: .leading, spacing: 8) {
+                ProgressTrack(progress: Double(secs) / Double(AppModel.searchSeconds), fill: AnyShapeStyle(Theme.greenTop))
+                    .frame(width: 260)
+                Text("collecting answers for \(AppModel.searchSeconds) s – the list comes in one go")
+                    .font(Theme.font(11)).foregroundColor(Theme.secondary)
+            }
+            .padding(.top, 14)
+            .padding(.leading, 14)
+        case .done(let sources, _):
+            if model.results.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Message(text: "no matches among \(sources) sources")
+                    if let st = model.lastStats {
+                        Text(st.summary).font(Theme.font(11)).foregroundColor(Theme.faint)
+                            .padding(.leading, 14).textSelection(.enabled)
+                    }
+                    Button("show raw answers in finder") { model.showLastSearch() }
+                        .buttonStyle(.plain).font(Theme.font(11, .semibold))
+                        .padding(.leading, 14)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(Array(model.results.enumerated()), id: \.element.id) { i, m in
+                            AlbumRow(rank: i + 1, match: m)
+                        }
                     }
                 }
-                .padding(.horizontal, 22).padding(.bottom, 14)
             }
         }
     }
 }
 
-struct ResultRow: View {
+private struct Message: View {
+    let text: String
+    var body: some View {
+        Text(text).font(Theme.font(12)).foregroundColor(Theme.secondary)
+            .padding(.top, 14).padding(.leading, 14)
+            .textSelection(.enabled)
+    }
+}
+
+private struct AlbumRow: View {
     @EnvironmentObject private var model: AppModel
     let rank: Int
     let match: Match
-    @State private var hover = false
 
-    private var job: DownloadJob? {
-        model.jobs.last { $0.match.id == match.id }
-    }
+    private var job: DownloadJob? { model.jobs.last { $0.match.id == match.id } }
 
     var body: some View {
         HStack(spacing: 14) {
-            Text("\(rank)").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.muted)
-                .frame(width: 24, alignment: .leading)
-            HStack(spacing: 4) {
-                ForEach(1...5, id: \.self) { n in
-                    Circle().fill(n <= match.dots ? Theme.green : Theme.line).frame(width: 9, height: 9)
-                }
+            Text("\(rank)").font(Theme.font(13, .semibold)).foregroundColor(Theme.secondary)
+                .frame(width: Col.rank, alignment: .leading)
+            HStack(spacing: 3) {
+                ForEach(1...5, id: \.self) { n in LED(on: n <= match.dots, size: 7) }
             }
-            .frame(width: 66, alignment: .leading)
-            .help("Match \(match.dots) af 5")
+            .frame(width: Col.match, alignment: .leading)
+            .help("match \(match.dots) of 5")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(match.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                HStack(spacing: 8) {
-                    Text(match.format)
-                        .font(.system(size: 10, weight: .bold)).foregroundColor(Theme.greenInk)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Theme.greenBg))
-                    Text(meta).font(.system(size: 12)).foregroundColor(Theme.muted).lineLimit(1)
+                Text(match.title.lowercased())
+                    .font(Theme.font(13, job == nil ? .medium : .semibold))
+                    .lineLimit(1)
+                HStack(spacing: 7) {
+                    Text(match.format.lowercased())
+                        .font(Theme.font(9.5, .semibold))
+                        .foregroundColor(match.format == "MP3" ? Theme.secondary : Color(hex: 0x43553a))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(RoundedRectangle(cornerRadius: 3)
+                            .fill(match.format == "MP3" ? Color(hex: 0xd3d4d1) : Color(hex: 0xd6e4cb)))
+                    Text(meta).font(Theme.font(10.5)).foregroundColor(Theme.secondary).lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(speedText(Double(match.uploadSpeed))).font(.system(size: 13, weight: .semibold))
-                .frame(width: 90, alignment: .leading)
-            statusView.frame(width: 90, alignment: .leading)
+            Text(speedText(Double(match.uploadSpeed))).font(Theme.font(12, .semibold))
+                .frame(width: Col.speed, alignment: .leading)
+            status.font(Theme.font(11, .semibold))
+                .frame(width: Col.status, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 60)
-        .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Color.white : (rank == 1 ? Color.white : Theme.row)))
-        .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(rank == 1 || hover ? Color(red: 0.66, green: 0.78, blue: 0.69) : Color(white: 0.88), lineWidth: 1))
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(RoundedRectangle(cornerRadius: 3).fill(job == nil ? Color.white.opacity(0.35) : Theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(job == nil ? Color(hex: 0xc9cac7) : Color(hex: 0xa6bb93), lineWidth: 1))
         .contentShape(Rectangle())
-        .onHover { hover = $0 }
         .onTapGesture(count: 2) { model.download(match) }
     }
 
     private var meta: String {
-        let tracks = match.isTrack ? "Nummer" : "\(match.trackCount)/\(match.expectedTracks) numre"
-        return "\(tracks) · \(match.qualityText) · \(match.totalBytes.sizeText)"
+        let tracks = match.isTrack ? "track" : "\(match.trackCount)/\(match.expectedTracks) tracks"
+        return "\(tracks) · \(match.qualityText.lowercased()) · \(match.totalBytes.sizeText)"
     }
 
-    @ViewBuilder private var statusView: some View {
+    @ViewBuilder private var status: some View {
         if let job = job {
             switch job.state {
-            case .waiting: Text("Venter").foregroundColor(Theme.muted)
-            case .active: Text("Henter").foregroundColor(Theme.greenInk)
-            case .done: Label("Hentet", systemImage: "checkmark").foregroundColor(Theme.greenInk)
-            case .failed: Text("Fejl").foregroundColor(Theme.red)
+            case .waiting: Text("waiting").foregroundColor(Theme.faint)
+            case .active: Text("loading").foregroundColor(Theme.busy)
+            case .done: Text("done").foregroundColor(Theme.ok)
+            case .failed: Text("failed").foregroundColor(Theme.bad)
             }
         } else if match.freeSlot {
-            Text("Ledig nu").foregroundColor(Theme.greenInk)
+            Text("free").foregroundColor(Theme.ok)
         } else {
-            Text("Kø: \(match.queueLength)").foregroundColor(Theme.amber)
+            Text("queue \(match.queueLength)").foregroundColor(Color(hex: 0x8a8c89))
         }
     }
 }
 
-// MARK: - Hentninger
+// MARK: - downloads
 
-struct DownloadsPanel: View {
+private struct DownloadsSection: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(Theme.line).frame(height: 1)
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Circle().fill(statusColor).frame(width: 8, height: 8)
-                    Text(model.engine.status.text).font(.system(size: 12, weight: .medium)).foregroundColor(Theme.muted)
-                        .lineLimit(2).textSelection(.enabled)
-                    if case .failed = model.engine.status {
-                        Button("Vis log") { model.engine.openLog() }.controlSize(.small)
-                        Button("Log ind …") { model.showLogin = true }.controlSize(.small)
-                    }
-                    Spacer()
-                    if !model.jobs.isEmpty {
-                        let active = model.jobs.filter { $0.state == .active }.count
-                        Text("Henter til Skrivebordet · \(active) af \(AppModel.maxParallel) pladser i brug")
-                            .font(.system(size: 12)).foregroundColor(Theme.muted)
-                        if model.jobs.contains(where: { $0.state == .done }) {
-                            Button("Ryd færdige") { model.clearFinished() }.controlSize(.small)
-                        }
-                    }
-                }
-                ForEach(model.jobs) { job in
-                    DownloadRow(job: job)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SectionTitle(text: "downloads").frame(width: 204, alignment: .leading)
+                Text(model.settings.downloadDisplay).font(Theme.font(12)).foregroundColor(Theme.faint).lineLimit(1)
+                Spacer(minLength: 12)
+                right
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
-            .background(Theme.bar)
+            .padding(.bottom, 10)
+
+            if model.jobs.isEmpty {
+                Text("double-click an album to download it here")
+                    .font(Theme.font(11)).foregroundColor(Theme.faint)
+                    .frame(height: 26)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.jobs) { job in DownloadRow(job: job) }
+                    }
+                }
+                .frame(height: 26 * 4)
+            }
         }
     }
 
-    private var statusColor: Color {
-        switch model.engine.status {
-        case .online: return Theme.green
-        case .failed: return Theme.red
-        default: return Color(white: 0.6)
+    @ViewBuilder private var right: some View {
+        if case .failed(let why) = model.engine.status {
+            HStack(spacing: 10) {
+                Text(why).font(Theme.font(11)).foregroundColor(Theme.bad).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 360, alignment: .trailing)
+                Button("log") { model.engine.openLog() }.buttonStyle(.plain).font(Theme.font(11, .semibold))
+                Button("settings") { model.showSettings = true }.buttonStyle(.plain).font(Theme.font(11, .semibold))
+            }
+        } else if model.engine.status != .online {
+            Text(model.engine.status.text).font(Theme.font(11)).foregroundColor(Theme.secondary)
+        } else {
+            HStack(spacing: 12) {
+                let active = model.jobs.filter { $0.state == .active }.count
+                Text("\(active) of \(AppModel.maxParallel) running").font(Theme.font(11)).foregroundColor(Theme.secondary)
+                if model.jobs.contains(where: { $0.state == .done }) {
+                    Button("clear") { model.clearFinished() }.buttonStyle(.plain).font(Theme.font(11, .semibold))
+                }
+            }
         }
     }
 }
 
-struct DownloadRow: View {
+private struct DownloadRow: View {
     @EnvironmentObject private var model: AppModel
     let job: DownloadJob
 
     var body: some View {
-        HStack(spacing: 14) {
-            Text(job.match.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+        HStack(spacing: 16) {
+            Text(job.match.title.lowercased()).font(Theme.font(12, .medium)).lineLimit(1)
                 .frame(width: 280, alignment: .leading)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color(white: 0.82))
-                GeometryReader { g in
-                    Capsule().fill(barColor).frame(width: max(8, g.size.width * job.progress))
-                }
-            }
-            .frame(height: 8)
-            Text(detail).font(.system(size: 12)).foregroundColor(Theme.muted).monospacedDigit()
-                .frame(width: 170, alignment: .trailing)
-            Button {
-                model.stop(job)
-            } label: {
-                Image(systemName: job.state == .done ? "xmark" : "stop.circle.fill")
-                    .font(.system(size: 15))
-                    .foregroundColor(job.state == .done ? Theme.muted : Color(white: 0.45))
+            ProgressTrack(progress: job.state == .done ? 1 : job.progress, fill: fill)
+            Text(info).font(Theme.font(11)).foregroundColor(infoColor).lineLimit(1).monospacedDigit()
+                .frame(width: 220, alignment: .trailing)
+            Button { model.stop(job) } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundColor(Theme.secondary)
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(job.state == .done ? "Fjern fra listen (filerne bliver liggende)" : "Stop og fjern fra Skrivebordet")
+            .help(job.state == .done ? "remove from list (files stay)" : "stop and delete")
         }
-        .frame(height: 22)
+        .frame(height: 26)
     }
 
-    private var barColor: Color {
-        if case .failed = job.state { return Theme.red }
-        return Theme.green
-    }
-
-    private var detail: String {
+    private var fill: AnyShapeStyle {
         switch job.state {
-        case .waiting: return "Venter på ledig plads"
+        case .active: return AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xffc85a), Color(hex: 0xe09a2a)], startPoint: .top, endPoint: .bottom))
+        case .done: return AnyShapeStyle(Theme.greenTop)
+        case .failed: return AnyShapeStyle(LinearGradient(colors: [Color(hex: 0xe06a52), Color(hex: 0xc4452f)], startPoint: .top, endPoint: .bottom))
+        case .waiting: return AnyShapeStyle(Color(hex: 0xa9aba8))
+        }
+    }
+
+    private var info: String {
+        switch job.state {
+        case .waiting: return "waiting for a free slot"
         case .active:
+            let pct = Int((job.progress * 100).rounded())
             let s = job.speed > 0 ? " · " + speedText(job.speed) : ""
-            return "\(job.doneFiles) af \(job.totalFiles) filer\(s)"
-        case .done: return "Færdig · \(job.match.totalBytes.sizeText)"
-        case .failed(let why): return why
+            return "\(pct) % · \(job.doneFiles) of \(job.totalFiles) files\(s)"
+        case .done: return "done · \(job.match.totalBytes.sizeText)"
+        case .failed(let why): return "failed · " + why
+        }
+    }
+
+    private var infoColor: Color {
+        switch job.state {
+        case .done: return Theme.ok
+        case .failed: return Theme.bad
+        case .waiting: return Theme.faint
+        case .active: return Theme.secondary
         }
     }
 }
 
-// MARK: - Login
+/// tynd forsænket proceslinje
+struct ProgressTrack: View {
+    var progress: Double
+    var fill: AnyShapeStyle
 
-struct LoginView: View {
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(hex: 0xcfd0cb))
+                    .overlay(Capsule().stroke(Color.black.opacity(0.12), lineWidth: 0.5))
+                Capsule().fill(fill)
+                    .frame(width: max(4, g.size.width * min(1, max(0, progress))))
+            }
+        }
+        .frame(height: 6)
+        .background(Capsule().fill(Color.white).offset(y: 1))
+        .animation(.easeOut(duration: 0.3), value: progress)
+    }
+}
+
+// MARK: - settings
+
+struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var username = Keychain.load()?.username ?? ""
     @State private var password = Keychain.load()?.password ?? ""
+    @State private var port = ""
+    @State private var downloadFolder = AppSettings.defaultDownloads
+    @State private var shareEnabled = false
+    @State private var shareFolder: URL?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Soulseek-konto").font(.system(size: 20, weight: .semibold))
-            Text("Brug dit eksisterende brugernavn. Findes navnet ikke, oprettes det automatisk første gang. Luk SoulseekQt, mens PolySeek kører – samme konto kan kun være logget ind ét sted.")
-                .font(.system(size: 12)).foregroundColor(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Brugernavn").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
-                TextField("", text: $username).textFieldStyle(.roundedBorder)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("settings").font(Theme.font(28, .medium))
+            Text("poly seek · \(model.engine.status.text)").font(Theme.font(12)).foregroundColor(Theme.secondary).padding(.top, 3)
+            HLine().padding(.top, 16)
+
+            SectionTitle(text: "connection").padding(.top, 16)
+            HStack(alignment: .top, spacing: 12) {
+                labeled("soulseek user") { plainField(TextField("", text: $username)) }
+                labeled("password") { plainField(SecureField("", text: $password)) }
+                labeled("port") { plainField(TextField("", text: $port)) }.frame(width: 90)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Adgangskode").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.muted)
-                SecureField("", text: $password).textFieldStyle(.roundedBorder)
+            .padding(.top, 12)
+            note("open the same tcp port in your router for the best connections. close soulseekqt while poly seek runs.")
+
+            HLine().padding(.top, 16)
+            SectionTitle(text: "download to").padding(.top, 16)
+            HStack(spacing: 12) {
+                pathBox(AppSettings.short(downloadFolder))
+                Button("choose folder …") { if let u = chooseFolder() { downloadFolder = u } }
             }
-            HStack {
+            .padding(.top, 12)
+            note("each album gets its own folder here.")
+
+            HLine().padding(.top, 16)
+            SectionTitle(text: "sharing").padding(.top, 16)
+            Button { shareEnabled.toggle() } label: {
+                HStack(spacing: 10) {
+                    SquareKey(on: shareEnabled)
+                    Text("share a folder").font(Theme.font(12))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            HStack(spacing: 12) {
+                pathBox(shareFolder.map(AppSettings.short) ?? "no folder chosen")
+                Button("choose folder …") { if let u = chooseFolder() { shareFolder = u } }
+            }
+            .padding(.top, 10)
+            .opacity(shareEnabled ? 1 : 0.4)
+            .disabled(!shareEnabled)
+            note("optional. some sources give faster access to users who share.")
+
+            HStack(spacing: 12) {
                 Spacer()
                 if Keychain.load() != nil {
-                    Button("Annullér") { model.showLogin = false }
+                    Button("cancel") { model.showSettings = false }
+                        .keyboardShortcut(.cancelAction)
                 }
-                Button("Gem og forbind") {
-                    Task { await model.saveLogin(username: username, password: password) }
+                Button("save and reconnect") {
+                    var s = model.settings
+                    s.port = Int(port) ?? 50300
+                    s.downloadFolder = downloadFolder
+                    s.shareEnabled = shareEnabled && shareFolder != nil
+                    s.shareFolder = shareFolder
+                    Task { await model.apply(username: username, password: password, settings: s) }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.green)
                 .keyboardShortcut(.defaultAction)
                 .disabled(username.isEmpty || password.isEmpty)
             }
+            .padding(.top, 22)
         }
-        .padding(24)
-        .frame(width: 400)
+        .padding(28)
+        .frame(width: 520)
+        .background(Theme.front)
+        .foregroundColor(Theme.text)
+        .preferredColorScheme(.light)
+        .onAppear {
+            let s = model.settings
+            port = String(s.port)
+            downloadFolder = s.downloadFolder
+            shareEnabled = s.shareEnabled
+            shareFolder = s.shareFolder
+        }
+    }
+
+    private func labeled<C: View>(_ title: String, @ViewBuilder _ c: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            c()
+            Text(title).font(Theme.font(11)).padding(.leading, 11)
+        }
+    }
+
+    private func plainField<F: View>(_ f: F) -> some View {
+        f.textFieldStyle(.plain)
+            .font(Theme.font(13))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+    }
+
+    private func pathBox(_ text: String) -> some View {
+        Text(text).font(Theme.font(12)).lineLimit(1).truncationMode(.middle)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+    }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(Theme.font(11)).foregroundColor(Theme.secondary).padding(.top, 8)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func chooseFolder() -> URL? {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        p.allowsMultipleSelection = false
+        return p.runModal() == .OK ? p.url : nil
     }
 }

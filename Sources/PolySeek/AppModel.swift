@@ -8,7 +8,7 @@ struct DownloadJob: Identifiable {
 
     let id = UUID()
     let match: Match
-    let folder: URL              // mappen på Skrivebordet
+    let folder: URL              // albummets mappe i download-mappen
     let folderExisted: Bool      // fandtes mappen før? Så slettes kun vores egne filer
     var state: State = .waiting
     var transferIDs: [String] = []
@@ -39,13 +39,18 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var results: [Match] = []
+    /// hvor svarene forsvandt, hvis listen blev tom
+    @Published private(set) var lastStats: RankStats?
     @Published private(set) var jobs: [DownloadJob] = []
 
     // Albumlisten fra MusicBrainz
     @Published private(set) var albumSuggestions: [MBAlbum] = []
     @Published private(set) var loadingAlbums = false
 
-    @Published var showLogin = false
+    @Published var showSettings = false
+    @Published private(set) var settings = AppSettings.load()
+    /// sat efter en søgning: næste gang man går i artist-feltet, tømmes alle tre felter
+    @Published var fieldsUsed = false
     let engine = Engine()
 
     static let searchSeconds = 10
@@ -70,17 +75,30 @@ final class AppModel: ObservableObject {
     func boot() async {
         guard !booted else { return }
         booted = true
+        DockIcon.update(downloading: false)
         if let login = Keychain.load() {
-            await engine.start(username: login.username, password: login.password)
+            await engine.start(username: login.username, password: login.password, settings: settings)
         } else {
-            showLogin = true
+            showSettings = true
         }
     }
 
-    func saveLogin(username: String, password: String) async {
+    /// gem og forbind igen (fra settings)
+    func apply(username: String, password: String, settings new: AppSettings) async {
         Keychain.save(username: username, password: password)
-        showLogin = false
-        await engine.start(username: username, password: password)
+        new.save()
+        settings = new
+        showSettings = false
+        await engine.start(username: username, password: password, settings: new)
+    }
+
+    /// ny kunstner: tøm artist, album og title, så man starter forfra
+    func clearFieldsIfUsed() {
+        guard fieldsUsed else { return }
+        fieldsUsed = false
+        artist = ""
+        album = ""
+        track = ""
     }
 
     var canSearch: Bool {
@@ -111,14 +129,37 @@ final class AppModel: ObservableObject {
                 phase = .searching(seconds: min(secs, Self.searchSeconds), sources: sources)
                 if s.isComplete || secs > Self.searchSeconds + 6 { break }
             }
-            let responses = try await api.responses(id)
+            // hent svarene; gem dem rå, så en tom liste kan fejlsøges
+            var raw = try await api.responsesRaw(id)
+            var responses = (try? JSONDecoder().decode([SearchResponse].self, from: raw)) ?? []
+            if responses.isEmpty {
+                raw = try await api.searchWithResponsesRaw(id)
+                responses = (try? JSONDecoder().decode(SearchState.self, from: raw))?.responses ?? []
+            }
+            saveLastSearch(raw)
             await api.deleteSearch(id)
-            results = Ranking.rank(responses, criteria)
+            let ranked = Ranking.rank(responses, criteria)
+            results = ranked.matches
+            lastStats = ranked.stats
+            fieldsUsed = true
             phase = .done(sources: responses.count, seconds: Int(Date().timeIntervalSince(started)))
         } catch {
             await api.deleteSearch(id)
-            phase = .failed("Søgningen mislykkedes: \(error.localizedDescription)")
+            phase = .failed("search failed: \(error.localizedDescription)")
         }
+    }
+
+    private func saveLastSearch(_ data: Data) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PolySeek", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: dir.appendingPathComponent("last-search.json"))
+    }
+
+    func showLastSearch() {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PolySeek/last-search.json")
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: Hentning – dobbeltklik på en linje
@@ -126,11 +167,10 @@ final class AppModel: ObservableObject {
     func download(_ m: Match) {
         // Samme album fra samme kilde kun én gang
         if jobs.contains(where: { $0.match.username == m.username && $0.match.title == m.title && $0.state != .done }) { return }
-        // Motoren lægger filerne i en mappe på Skrivebordet med samme navn som kildens mappe
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        // Motoren lægger filerne i en mappe i download-mappen med samme navn som kildens mappe
         let parts = (m.files.first?.filename ?? "").split(separator: "\\").map(String.init)
         let folderName = parts.count >= 2 ? parts[parts.count - 2] : m.title
-        let folder = desktop.appendingPathComponent(folderName, isDirectory: true)
+        let folder = settings.downloadFolder.appendingPathComponent(folderName, isDirectory: true)
         let existed = FileManager.default.fileExists(atPath: folder.path)
         jobs.append(DownloadJob(match: m, folder: folder, folderExisted: existed))
         pump()
@@ -150,7 +190,7 @@ final class AppModel: ObservableObject {
                     try await api.enqueue(user: job.match.username,
                                           files: job.match.files.map { DownloadRequestFile(filename: $0.filename, size: $0.size) })
                 } catch {
-                    self.update(job.id) { $0.state = .failed("Kilden afviste") }
+                    self.update(job.id) { $0.state = .failed("source refused") }
                     self.pump()
                 }
             }
@@ -162,6 +202,7 @@ final class AppModel: ObservableObject {
     func stop(_ job: DownloadJob) {
         let current = jobs.first(where: { $0.id == job.id }) ?? job
         jobs.removeAll { $0.id == job.id }
+        DockIcon.update(downloading: jobs.contains { $0.state == .active || $0.state == .waiting })
         if current.state == .done { pump(); return }   // færdige fjernes bare fra listen
         guard let api = engine.client else { return }
         Task {
@@ -211,6 +252,7 @@ final class AppModel: ObservableObject {
             while true {
                 guard let self = self else { return }
                 let busy = self.jobs.contains { $0.state == .active || $0.state == .waiting }
+                DockIcon.update(downloading: busy)
                 if !busy { self.pollTask = nil; return }
                 await self.refreshProgress()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -235,7 +277,7 @@ final class AppModel: ObservableObject {
             jobs[i].bytes = files.reduce(0) { $0 + ($1.bytesTransferred ?? 0) }
             jobs[i].speed = files.filter { !$0.state.contains("Completed") }.reduce(0) { $0 + ($1.averageSpeed ?? 0) }
             if succeeded.count + failed.count >= jobs[i].totalFiles {
-                jobs[i].state = failed.isEmpty ? .done : .failed("\(failed.count) af \(jobs[i].totalFiles) fejlede")
+                jobs[i].state = failed.isEmpty ? .done : .failed("\(failed.count) of \(jobs[i].totalFiles) failed")
                 jobs[i].speed = 0
             }
         }
@@ -261,6 +303,7 @@ final class AppModel: ObservableObject {
     }
 
     func shutdown() {
+        DockIcon.reset()
         engine.stop()
     }
 }

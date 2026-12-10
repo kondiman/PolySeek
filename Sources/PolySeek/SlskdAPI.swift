@@ -15,6 +15,7 @@ struct SearchRequest: Encodable {
 struct SearchState: Decodable {
     let id: String
     let isComplete: Bool
+    let responses: [SearchResponse]?
     let responseCount: Int?
     let fileCount: Int?
     let state: String?
@@ -36,6 +37,20 @@ struct SearchFile: Decodable {
     let bitDepth: Int?
     let sampleRate: Int?
     let length: Int?
+
+    enum CodingKeys: String, CodingKey { case filename, size, `extension`, bitRate, bitDepth, sampleRate, length }
+
+    // tolerant: en enkelt mærkelig fil må ikke vælte hele svaret
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        filename = (try? c.decode(String.self, forKey: .filename)) ?? ""
+        size = (try? c.decode(Int64.self, forKey: .size)) ?? 0
+        `extension` = try? c.decode(String.self, forKey: .`extension`)
+        bitRate = try? c.decode(Int.self, forKey: .bitRate)
+        bitDepth = try? c.decode(Int.self, forKey: .bitDepth)
+        sampleRate = try? c.decode(Int.self, forKey: .sampleRate)
+        length = try? c.decode(Int.self, forKey: .length)
+    }
 }
 
 struct DownloadRequestFile: Encodable {
@@ -125,6 +140,15 @@ final class SlskdClient {
     }
     func searchState(_ id: String) async throws -> SearchState { try await get("searches/\(id)") }
     func responses(_ id: String) async throws -> [SearchResponse] { try await get("searches/\(id)/responses") }
+    /// rå svar (gemmes til fejlsøgning)
+    func responsesRaw(_ id: String) async throws -> Data { try await raw("GET", "searches/\(id)/responses") }
+    /// ældre/andre versioner: svarene ligger i selve søgningen
+    func searchWithResponsesRaw(_ id: String) async throws -> Data {
+        var req = URLRequest(url: URL(string: base.absoluteString + "/searches/\(id)?includeResponses=true")!)
+        req.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+        let (data, _) = try await session.data(for: req)
+        return data
+    }
     func deleteSearch(_ id: String) async { _ = try? await raw("DELETE", "searches/\(id)") }
 
     // Overførsler

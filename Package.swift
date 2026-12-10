@@ -1,6 +1,6 @@
-// swift-tools-version:5.7
-// PolySeek – enkel Soulseek-søgning i PolyPlay-stil. Motor: slskd (lægges ind i appen af build.sh).
-// macOS 12+, Intel og Apple Silicon.
+// swift-tools-version:5.9
+// PolySeek – enkel Soulseek-søgning i PolyPlays look. Motor: slskd (lægges ind i appen af build.sh).
+// Bygges kun til Intel (x86_64), macOS 12+. Kører også på Apple Silicon via Rosetta.
 
 import PackageDescription
 
@@ -15,6 +15,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("Security"),
+                .linkedFramework("AVFoundation"),
             ]
         ),
     ]
