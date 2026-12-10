@@ -1,0 +1,51 @@
+# Bygger PolySeek.app på GitHub (macOS) ved hvert push, og når du trykker "Run workflow".
+# Færdig app: Actions → seneste kørsel → "Artifacts" → PolySeek.
+# Push et tag som v0.1 for også at få en Release med zip-filen.
+name: Build PolySeek
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      slskd_version:
+        description: "slskd-version (tom = seneste)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Byg PolySeek.app (Intel + Apple Silicon, med slskd)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLSKD_VERSION: ${{ github.event.inputs.slskd_version || 'latest' }}
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Pak appen
+        run: |
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent PolySeek.app PolySeek.zip
+
+      - name: Upload som artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PolySeek
+          path: dist/PolySeek.zip
+          if-no-files-found: error
+
+      - name: Lav release (kun ved tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PolySeek.zip
