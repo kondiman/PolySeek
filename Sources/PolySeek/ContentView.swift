@@ -642,12 +642,18 @@ struct SettingsView: View {
 
             SectionTitle(text: "connection").padding(.top, 16)
             HStack(alignment: .top, spacing: 12) {
-                labeled("soulseek user") { plainField(TextField("", text: $username)) }
-                labeled("password") { plainField(SecureField("", text: $password)) }
-                labeled("port") { plainField(TextField("", text: $port)) }.frame(width: 90)
+                labeled("soulseek user") { boxed(NoAutofillField(text: $username, secure: false)) }
+                labeled("password") { boxed(NoAutofillField(text: $password, secure: true)) }
+                labeled("port") {
+                    boxed(HStack(spacing: 4) {
+                        TextField("", text: $port).textFieldStyle(.plain).font(Theme.font(13))
+                        PortBadge(status: String(model.settings.port) == port ? model.portStatus : .unknown)
+                    })
+                }
+                .frame(width: 104)
             }
             .padding(.top, 12)
-            note("open the same tcp port in your router for the best connections. close soulseekqt while poly seek runs.")
+            note(portNote)
 
             HLine().padding(.top, 16)
             SectionTitle(text: "album list").padding(.top, 16)
@@ -688,6 +694,7 @@ struct SettingsView: View {
                 Spacer()
                 if Keychain.load() != nil {
                     Button("cancel") { model.showSettings = false }
+                        .buttonStyle(PolyButtonStyle(lit: false))
                         .keyboardShortcut(.cancelAction)
                 }
                 Button("save and reconnect") {
@@ -698,6 +705,7 @@ struct SettingsView: View {
                     s.shareFolder = shareFolder
                     Task { await model.apply(username: username, password: password, settings: s, discogsToken: discogsToken) }
                 }
+                .buttonStyle(PolyButtonStyle(lit: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(username.isEmpty || password.isEmpty)
             }
@@ -711,6 +719,7 @@ struct SettingsView: View {
         .onAppear {
             let s = model.settings
             port = String(s.port)
+            if model.portStatus == .unknown || model.portStatus == .failed { model.checkPort() }
             downloadFolder = s.downloadFolder
             shareEnabled = s.shareEnabled
             shareFolder = s.shareFolder
@@ -728,6 +737,25 @@ struct SettingsView: View {
         f.textFieldStyle(.plain)
             .font(Theme.font(13))
             .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+    }
+
+    private var portNote: String {
+        let base = "open the same tcp port in your router for the best connections. close soulseekqt while poly seek runs."
+        guard String(model.settings.port) == port else { return base + " the port is tested after save." }
+        switch model.portStatus {
+        case .open: return "port open – other users can connect to you. close soulseekqt while poly seek runs."
+        case .closed: return "port closed – forward tcp \(port) in your router to this mac. downloads still work, just slower and from fewer sources."
+        case .checking: return "testing the port …"
+        case .failed: return base + " (the port test could not be reached.)"
+        case .unknown: return base
+        }
+    }
+
+    private func boxed<F: View>(_ f: F) -> some View {
+        f.padding(.horizontal, 10)
             .frame(height: 30)
             .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
@@ -753,5 +781,103 @@ struct SettingsView: View {
         p.canCreateDirectories = true
         p.allowsMultipleSelection = false
         return p.runModal() == .OK ? p.url : nil
+    }
+}
+
+
+// MARK: - knap i polyplay-stil: lys plasttast, eller grøn tast der lyser indefra
+
+struct PolyButtonStyle: ButtonStyle {
+    var lit: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let on = lit && enabled
+        return configuration.label
+            .font(Theme.font(12, .semibold))
+            .foregroundColor(on ? Color(hex: 0x173010) : Theme.text)
+            .padding(.horizontal, 16)
+            .frame(height: 30)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(on ? AnyShapeStyle(KeyPaint.green(radius: 70)) : AnyShapeStyle(KeyPaint.off))
+                    VStack(spacing: 0) {
+                        Rectangle().fill(Color.white.opacity(0.85)).frame(height: 1)
+                        RoundedRectangle(cornerRadius: 1).fill(Color.white.opacity(on ? 0.22 : 0.3))
+                            .frame(height: 8).padding(.horizontal, 3).padding(.top, 1.5)
+                        Spacer(minLength: 0)
+                        Rectangle().fill(Color.black.opacity(0.25)).frame(height: 1)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+            )
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Color(hex: 0x1f201f)))
+            .shadow(color: on ? Color(hex: 0x8fe04a).opacity(0.6) : .clear, radius: on ? 6 : 0)
+            .opacity(enabled ? 1 : 0.45)
+            .offset(y: configuration.isPressed ? 1 : 0)
+    }
+}
+
+// MARK: - tekstfelt uden macOS' adgangskode-popup
+
+/// SecureField/TextField viser macOS' automatiske udfyldning af adgangskoder (en tom, gennemsigtig boks).
+/// Apples anbefaling: contentType .newPassword og ingen automatisk tekstudfyldning.
+struct NoAutofillField: NSViewRepresentable {
+    @Binding var text: String
+    var secure: Bool
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f: NSTextField = secure ? NSSecureTextField() : NSTextField()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: 13)
+        f.textColor = NSColor(Theme.text)
+        f.isAutomaticTextCompletionEnabled = false
+        if #available(macOS 14.0, *) {
+            f.contentType = secure ? .newPassword : nil
+        }
+        f.delegate = context.coordinator
+        f.stringValue = text
+        return f
+    }
+
+    func updateNSView(_ f: NSTextField, context: Context) {
+        if f.stringValue != text { f.stringValue = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func controlTextDidChange(_ n: Notification) {
+            if let f = n.object as? NSTextField { text.wrappedValue = f.stringValue }
+        }
+    }
+}
+
+
+/// lille mærke til højre i port-feltet: grønt flueben (åben), rødt kryds (lukket), snurrer (tester)
+private struct PortBadge: View {
+    let status: AppModel.PortStatus
+    var body: some View {
+        Group {
+            switch status {
+            case .open:
+                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundColor(Color(hex: 0x4f9a2c))
+                    .help("port open")
+            case .closed:
+                Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.bad)
+                    .help("port closed")
+            case .checking:
+                ProgressView().controlSize(.mini)
+            case .failed, .unknown:
+                EmptyView()
+            }
+        }
+        .frame(width: 14)
     }
 }

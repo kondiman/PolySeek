@@ -76,6 +76,33 @@ final class AppModel: ObservableObject {
     private var albumsFor = ""
 
     @Published var showSettings = false
+
+    /// porttest via soulseeks egen tjeneste (slsknet.org/porttest.php)
+    enum PortStatus: Equatable { case unknown, checking, open, closed, failed }
+    @Published private(set) var portStatus: PortStatus = .unknown
+
+    func checkPort() {
+        let port = settings.port
+        guard engine.status == .online else { portStatus = .unknown; return }
+        portStatus = .checking
+        Task {
+            var c = URLComponents(string: "https://www.slsknet.org/porttest.php")!
+            c.queryItems = [URLQueryItem(name: "port", value: String(port))]
+            var req = URLRequest(url: c.url!)
+            req.timeoutInterval = 20
+            req.setValue("PolySeek/0.3", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let text = (String(data: data, encoding: .utf8) ?? "").lowercased()
+                guard port == self.settings.port else { return }      // porten er skiftet imens
+                if text.contains("closed") { self.portStatus = .closed }
+                else if text.contains("open") { self.portStatus = .open }
+                else { self.portStatus = .failed }
+            } catch {
+                self.portStatus = .failed
+            }
+        }
+    }
     @Published private(set) var settings = AppSettings.load()
     /// sat efter en søgning: næste gang man går i artist-feltet, tømmes alle tre felter
     @Published var fieldsUsed = false
@@ -106,6 +133,7 @@ final class AppModel: ObservableObject {
         DockIcon.update(downloading: false)
         if let login = Keychain.load() {
             await engine.start(username: login.username, password: login.password, settings: settings)
+            checkPort()
         } else {
             showSettings = true
         }
@@ -123,7 +151,9 @@ final class AppModel: ObservableObject {
         new.save()
         settings = new
         showSettings = false
+        portStatus = .unknown
         await engine.start(username: username, password: password, settings: new)
+        checkPort()
     }
 
     /// ny kunstner: tøm artist, album og title, så man starter forfra
