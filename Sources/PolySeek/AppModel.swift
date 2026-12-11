@@ -38,7 +38,26 @@ final class AppModel: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var results: [Match] = []
+    /// alle rangerede fund; listen viser de første `shown`
+    @Published private(set) var allResults: [Match] = []
+    @Published private(set) var shown = AppModel.pageSize
+    static let pageSize = 25
+    /// sortering ved klik på kolonneoverskrift
+    enum SortKey { case match, quality, speed }
+    @Published var sortKey: SortKey = .match
+    var results: [Match] {
+        let sorted: [Match]
+        switch sortKey {
+        case .match: sorted = allResults
+        case .quality: sorted = allResults.sorted { $0.quality != $1.quality ? $0.quality > $1.quality : $0.score > $1.score }
+        case .speed: sorted = allResults.sorted { $0.uploadSpeed != $1.uploadSpeed ? $0.uploadSpeed > $1.uploadSpeed : $0.score > $1.score }
+        }
+        return Array(sorted.prefix(shown))
+    }
+    var moreCount: Int { max(0, allResults.count - shown) }
+
+    /// vis de næste 25 af de fund, der allerede er hentet
+    func loadMore() { shown += Self.pageSize }
     /// hvor svarene forsvandt, hvis listen blev tom
     @Published private(set) var lastStats: RankStats?
     @Published private(set) var jobs: [DownloadJob] = []
@@ -112,7 +131,8 @@ final class AppModel: ObservableObject {
         guard canSearch, let api = engine.client else { return }
         let criteria = SearchCriteria(artist: artist, album: album, track: track, formats: formats, minKbps: minKbps)
         let id = UUID().uuidString.lowercased()
-        results = []
+        allResults = []
+        shown = Self.pageSize
         phase = .searching(seconds: 0, sources: 0)
         let started = Date()
         do {
@@ -120,32 +140,58 @@ final class AppModel: ObservableObject {
                 id: id, searchText: criteria.queryText, searchTimeout: Self.searchSeconds * 1000,
                 responseLimit: 500, fileLimit: 25_000, filterResponses: true, minimumResponseFileCount: 1))
 
+            // slskd's tidsgrænse er tid UDEN nye svar, så en populær søgning kører videre.
+            // Efter 10 sek. stopper vi den selv og venter, til slskd har gemt svarene.
             var sources = 0
+            var stopped = false
             while true {
                 try await Task.sleep(nanoseconds: 1_000_000_000)
                 let s = try await api.searchState(id)
                 sources = s.responseCount ?? sources
                 let secs = Int(Date().timeIntervalSince(started))
                 phase = .searching(seconds: min(secs, Self.searchSeconds), sources: sources)
-                if s.isComplete || secs > Self.searchSeconds + 6 { break }
+                if s.isComplete { break }
+                if secs >= Self.searchSeconds && !stopped {
+                    await api.stopSearch(id)
+                    stopped = true
+                }
+                if secs > Self.searchSeconds + 20 { break }
             }
-            // hent svarene; gem dem rå, så en tom liste kan fejlsøges
-            var raw = try await api.responsesRaw(id)
-            var responses = (try? JSONDecoder().decode([SearchResponse].self, from: raw)) ?? []
-            if responses.isEmpty {
-                raw = try await api.searchWithResponsesRaw(id)
-                responses = (try? JSONDecoder().decode(SearchState.self, from: raw))?.responses ?? []
+
+            // hent svarene; er listen tom, selv om der kom svar, så prøv lidt endnu
+            var raw = Data()
+            var responses: [SearchResponse] = []
+            for attempt in 0..<6 {
+                raw = try await api.responsesRaw(id)
+                responses = Self.decodeResponses(raw)
+                if responses.isEmpty {
+                    let full = try await api.searchWithResponsesRaw(id)
+                    let alt = (try? JSONDecoder().decode(SearchState.self, from: full))?.responses ?? []
+                    if !alt.isEmpty { responses = alt; raw = full }
+                }
+                if !responses.isEmpty || sources == 0 || attempt == 5 { break }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
             }
             saveLastSearch(raw)
             await api.deleteSearch(id)
             let ranked = Ranking.rank(responses, criteria)
-            results = ranked.matches
+            allResults = ranked.matches
             lastStats = ranked.stats
             fieldsUsed = true
             phase = .done(sources: responses.count, seconds: Int(Date().timeIntervalSince(started)))
         } catch {
             await api.deleteSearch(id)
             phase = .failed("search failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// læser svarene ét ad gangen, så ét mærkeligt svar ikke smider resten væk
+    static func decodeResponses(_ data: Data) -> [SearchResponse] {
+        if let all = try? JSONDecoder().decode([SearchResponse].self, from: data) { return all }
+        guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return [] }
+        return arr.compactMap { item in
+            guard let d = try? JSONSerialization.data(withJSONObject: item) else { return nil }
+            return try? JSONDecoder().decode(SearchResponse.self, from: d)
         }
     }
 

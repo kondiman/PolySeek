@@ -31,6 +31,7 @@ struct Match: Identifiable {
     let freeSlot: Bool
     let queueLength: Int
     let score: Double               // 0…1
+    let quality: Double             // 0…1, kun lydkvalitet (til sortering)
     let isTrack: Bool
 
     var dots: Int { max(1, min(5, Int((score * 5).rounded()))) }
@@ -239,10 +240,10 @@ enum Ranking {
                          trackCount: audio.count, expectedTracks: expected, format: fmt,
                          qualityText: qualityText(sample), totalBytes: files.reduce(0) { $0 + $1.size },
                          uploadSpeed: g.resp.uploadSpeed ?? 0, freeSlot: g.resp.hasFreeUploadSlot ?? false,
-                         queueLength: g.resp.queueLength ?? 0, score: score, isTrack: false)
+                         queueLength: g.resp.queueLength ?? 0, score: score, quality: quality, isTrack: false)
         }
         matches.sort { $0.score > $1.score }
-        return Array(matches.prefix(maxResults))
+        return matches   // alle, bedste først – listen viser dem 25 ad gangen
     }
 
     private static func tracks(_ responses: [SearchResponse], _ c: SearchCriteria) -> [Match] {
@@ -258,10 +259,10 @@ enum Ranking {
                 out.append(Match(username: r.username, title: (name as NSString).deletingPathExtension, files: [f],
                                  trackCount: 1, expectedTracks: 1, format: formatName(f), qualityText: qualityText(f),
                                  totalBytes: f.size, uploadSpeed: r.uploadSpeed ?? 0, freeSlot: r.hasFreeUploadSlot ?? false,
-                                 queueLength: r.queueLength ?? 0, score: score, isTrack: true))
+                                 queueLength: r.queueLength ?? 0, score: score, quality: qualityScore(f), isTrack: true))
             }
         }
         out.sort { $0.score > $1.score }
-        return Array(out.prefix(maxResults))
+        return out
     }
 }

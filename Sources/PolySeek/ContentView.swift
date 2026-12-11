@@ -73,14 +73,15 @@ private struct SearchSection: View {
         VStack(alignment: .leading, spacing: 14) {
             SectionTitle(text: "search")
             HStack(alignment: .top, spacing: 12) {
+                // tre lige brede felter; tasterne har fast bredde
                 SearchField(label: "artist", text: $model.artist, clearsOnFocus: true)
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 140, maxWidth: .infinity)
                 AlbumField()
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 140, maxWidth: .infinity)
                 SearchField(label: "title", text: $model.track, placeholder: "optional")
-                    .frame(maxWidth: .infinity)
-                    .layoutPriority(-1)
+                    .frame(minWidth: 140, maxWidth: .infinity)
                 keys
+                    .layoutPriority(1)
             }
         }
     }
@@ -264,7 +265,28 @@ private struct SuggestionRow: View {
 // MARK: - albums
 
 private enum Col {
-    static let rank: CGFloat = 22, match: CGFloat = 50, speed: CGFloat = 70, status: CGFloat = 64
+    static let rank: CGFloat = 22, match: CGFloat = 50, quality: CGFloat = 104, speed: CGFloat = 70, status: CGFloat = 64
+}
+
+/// kolonneoverskrift, der kan klikkes for at sortere; den valgte får polyplays grønne streg
+private struct SortHeader: View {
+    @EnvironmentObject private var model: AppModel
+    let title: String
+    let key: AppModel.SortKey
+
+    var body: some View {
+        let on = model.sortKey == key
+        Button { model.sortKey = key } label: {
+            Text(title)
+                .foregroundColor(on ? Theme.text : Theme.secondary)
+                .overlay(alignment: .bottomLeading) {
+                    Rectangle().fill(Theme.greenTop).frame(height: 2).offset(y: 8).opacity(on ? 1 : 0)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("sort by " + title)
+    }
 }
 
 private struct AlbumsSection: View {
@@ -282,15 +304,16 @@ private struct AlbumsSection: View {
 
             HStack(spacing: 14) {
                 Text("#").frame(width: Col.rank, alignment: .leading)
-                Text("match").frame(width: Col.match, alignment: .leading)
+                SortHeader(title: "match", key: .match).frame(width: Col.match, alignment: .leading)
                 Text("album").frame(maxWidth: .infinity, alignment: .leading)
-                Text("speed").frame(width: Col.speed, alignment: .leading)
+                SortHeader(title: "quality", key: .quality).frame(width: Col.quality, alignment: .leading)
+                SortHeader(title: "speed", key: .speed).frame(width: Col.speed, alignment: .leading)
                 Text("status").frame(width: Col.status, alignment: .leading)
             }
             .font(Theme.font(11, .semibold))
             .foregroundColor(Theme.secondary)
             .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+            .padding(.bottom, 10)
 
             content
         }
@@ -298,7 +321,7 @@ private struct AlbumsSection: View {
 
     private var info: String {
         switch model.phase {
-        case .done(let sources, let secs): return "\(model.results.count) best of \(sources) sources · \(secs) s"
+        case .done(let sources, let secs): return "\(model.allResults.count) found among \(sources) sources · \(secs) s"
         case .searching(_, let sources): return "searching … \(sources) sources so far"
         default: return ""
         }
@@ -337,6 +360,21 @@ private struct AlbumsSection: View {
                         ForEach(Array(model.results.enumerated()), id: \.element.id) { i, m in
                             AlbumRow(rank: i + 1, match: m)
                         }
+                        if model.moreCount > 0 {
+                            Button { model.loadMore() } label: {
+                                HStack(spacing: 8) {
+                                    SquareKey(on: false, size: 16)
+                                    Text("load more").font(Theme.font(12, .semibold))
+                                    Text("\(min(model.moreCount, AppModel.pageSize)) of \(model.moreCount) more")
+                                        .font(Theme.font(11)).foregroundColor(Theme.faint)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -374,17 +412,20 @@ private struct AlbumRow: View {
                 Text(match.title.lowercased())
                     .font(Theme.font(13, job == nil ? .medium : .semibold))
                     .lineLimit(1)
-                HStack(spacing: 7) {
-                    Text(match.format.lowercased())
-                        .font(Theme.font(9.5, .semibold))
-                        .foregroundColor(match.format == "MP3" ? Theme.secondary : Color(hex: 0x43553a))
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(RoundedRectangle(cornerRadius: 3)
-                            .fill(match.format == "MP3" ? Color(hex: 0xd3d4d1) : Color(hex: 0xd6e4cb)))
-                    Text(meta).font(Theme.font(10.5)).foregroundColor(Theme.secondary).lineLimit(1)
-                }
+                Text(meta).font(Theme.font(10.5)).foregroundColor(Theme.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                Text(match.format.lowercased())
+                    .font(Theme.font(9.5, .semibold))
+                    .foregroundColor(match.format == "MP3" ? Theme.secondary : Color(hex: 0x43553a))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 3)
+                        .fill(match.format == "MP3" ? Color(hex: 0xd3d4d1) : Color(hex: 0xd6e4cb)))
+                Text(match.qualityText.lowercased()).font(Theme.font(11)).foregroundColor(Theme.secondary).lineLimit(1)
+            }
+            .frame(width: Col.quality, alignment: .leading)
 
             Text(speedText(Double(match.uploadSpeed))).font(Theme.font(12, .semibold))
                 .frame(width: Col.speed, alignment: .leading)
@@ -401,7 +442,7 @@ private struct AlbumRow: View {
 
     private var meta: String {
         let tracks = match.isTrack ? "track" : "\(match.trackCount)/\(match.expectedTracks) tracks"
-        return "\(tracks) · \(match.qualityText.lowercased()) · \(match.totalBytes.sizeText)"
+        return "\(tracks) · \(match.totalBytes.sizeText)"
     }
 
     @ViewBuilder private var status: some View {

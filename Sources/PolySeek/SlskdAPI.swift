@@ -150,6 +150,8 @@ final class SlskdClient {
         return data
     }
     func deleteSearch(_ id: String) async { _ = try? await raw("DELETE", "searches/\(id)") }
+    /// stop en søgning, der stadig får svar – først derefter gemmer slskd svarene
+    func stopSearch(_ id: String) async { _ = try? await raw("PUT", "searches/\(id)") }
 
     // Overførsler
     func enqueue(user: String, files: [DownloadRequestFile]) async throws {
