@@ -330,9 +330,15 @@ enum DockIcon {
         }
     }
 
+    /// lille label i hjørnet af dock-ikonet, fx "64%" – nil fjerner den
+    static func badge(_ text: String?) {
+        if NSApp.dockTile.badgeLabel != text { NSApp.dockTile.badgeLabel = text }
+    }
+
     /// ved lukning: tilbage til det slukkede ikon
     static func reset() {
         blink?.invalidate(); blink = nil
+        NSApp.dockTile.badgeLabel = nil
         NSApp.applicationIconImage = off
     }
 }

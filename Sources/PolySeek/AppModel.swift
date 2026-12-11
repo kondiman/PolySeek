@@ -249,6 +249,7 @@ final class AppModel: ObservableObject {
         let current = jobs.first(where: { $0.id == job.id }) ?? job
         jobs.removeAll { $0.id == job.id }
         DockIcon.update(downloading: jobs.contains { $0.state == .active || $0.state == .waiting })
+        DockIcon.badge(dockBadge)
         if current.state == .done { pump(); return }   // færdige fjernes bare fra listen
         guard let api = engine.client else { return }
         Task {
@@ -267,6 +268,16 @@ final class AppModel: ObservableObject {
             self.trash(current)
             self.pump()
         }
+    }
+
+    /// samlet procent for alt, der hentes eller venter (vises på dock-ikonet)
+    var dockBadge: String? {
+        let running = jobs.filter { $0.state == .active || $0.state == .waiting }
+        guard !running.isEmpty else { return nil }
+        let total = running.reduce(Int64(0)) { $0 + $1.match.totalBytes }
+        let done = running.reduce(Int64(0)) { $0 + min($1.bytes, $1.match.totalBytes) }
+        let pct = total > 0 ? Int(Double(done) / Double(total) * 100) : 0
+        return "\(min(pct, 99))%"
     }
 
     func clearFinished() {
@@ -299,6 +310,7 @@ final class AppModel: ObservableObject {
                 guard let self = self else { return }
                 let busy = self.jobs.contains { $0.state == .active || $0.state == .waiting }
                 DockIcon.update(downloading: busy)
+                DockIcon.badge(self.dockBadge)
                 if !busy { self.pollTask = nil; return }
                 await self.refreshProgress()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

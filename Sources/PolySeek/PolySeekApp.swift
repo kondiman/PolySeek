@@ -32,13 +32,48 @@ struct PolySeekApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
 
+    private var keyMonitor: Any?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.async { Self.lockWindows() }
+        DispatchQueue.main.async {
+            Self.lockWindows()
+            self.minimizeInsteadOfClose()
+        }
+        // ⌘W lægger vinduet i dock'en i stedet for at lukke det – kun ⌘Q afslutter
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else { return event }
+            guard let w = NSApp.keyWindow else { return event }
+            if w.sheetParent != nil || w.attachedSheet != nil { return event }   // lad settings-arket være i fred
+            w.miniaturize(nil)
+            return nil
+        }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// den røde knap minimerer også, så vinduet aldrig lukkes ved et uheld
+    private func minimizeInsteadOfClose() {
+        for w in NSApp.windows where w.canBecomeMain {
+            if let b = w.standardWindowButton(.closeButton) {
+                b.target = self
+                b.action = #selector(minimizeWindow(_:))
+            }
+        }
+    }
+
+    @objc private func minimizeWindow(_ sender: NSButton) {
+        sender.window?.miniaturize(nil)
+    }
+
+    /// klik på ikonet i dock'en henter vinduet frem igen
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        for w in NSApp.windows where w.isMiniaturized { w.deminiaturize(nil) }
+        NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
         // stop motoren, så den ikke bliver kørende i baggrunden
