@@ -13,6 +13,11 @@ Enkel Soulseek-søgning i PolyPlays look. Du søger på artist, album og evt. ti
 ## settings (⌘,)
 Soulseek-bruger og adgangskode (gemmes i nøgleringen), port (standard 50300, åbn den i routeren), hvilken mappe der hentes til (standard ~/Musik/PolySeek) og valgfri deling af en mappe.
 
+## albumlisten: Discogs eller MusicBrainz
+Uden token kommer listen under album-feltet fra MusicBrainz. Med en gratis personlig token fra discogs.com › Settings › Developers (indsættes i settings) kommer den fra Discogs, som har flere ep'er, 12"-plader og white labels. Listen huskes højst 3 timer.
+
+PolySeek uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. Data provided by Discogs (https://www.discogs.com). Album data without a token comes from MusicBrainz (https://musicbrainz.org).
+
 ## Byg
 GitHub bygger ved hvert push (`.github/workflows/build.yml` på macos-15-intel). Appen ligger under Actions → kørslen → Artifacts → *PolySeek*.
 Lokalt: `./build.sh` (kræver Xcode og internet). Bygges kun til Intel, med Intel-udgaven af slskd. Kører også på Apple Silicon via Rosetta.
