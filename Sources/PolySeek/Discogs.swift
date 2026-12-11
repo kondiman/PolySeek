@@ -83,7 +83,7 @@ enum Discogs {
             Ranking.normalize($0.title.replacingOccurrences(of: #"\s*\(\d+\)$"#, with: "", options: .regularExpression))
                 .trimmingCharacters(in: .whitespaces) == wanted
         }) ?? found.results.first else { return ([], nil) }
-        let page = URL(string: "https://www.discogs.com/artist/\(artist.id)")
+        let artistPage = URL(string: "https://www.discogs.com/artist/\(artist.id)")
 
         var items: [ArtistReleases.Item] = []
         var page = 1
@@ -119,6 +119,6 @@ enum Discogs {
             if a != b { return a < b }
             return ($0.year.isEmpty ? "9999" : $0.year) < ($1.year.isEmpty ? "9999" : $1.year)
         }
-        return (sorted, page)
+        return (sorted, artistPage)
     }
 }
