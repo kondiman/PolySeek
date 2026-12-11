@@ -647,7 +647,8 @@ struct SettingsView: View {
                 labeled("port") {
                     boxed(HStack(spacing: 4) {
                         TextField("", text: $port).textFieldStyle(.plain).font(Theme.font(13))
-                        PortBadge(status: String(model.settings.port) == port ? model.portStatus : .unknown)
+                        PortBadge(status: String(model.settings.port) == port ? model.portStatus : .unknown,
+                                  detail: model.portDetail)
                     })
                 }
                 .frame(width: 104)
@@ -749,7 +750,7 @@ struct SettingsView: View {
         case .open: return "port open – other users can connect to you. close soulseekqt while poly seek runs."
         case .closed: return "port closed – forward tcp \(port) in your router to this mac. downloads still work, just slower and from fewer sources."
         case .checking: return "testing the port …"
-        case .failed: return base + " (the port test could not be reached.)"
+        case .failed: return base + " (unclear answer from the soulseek port test – hover the ? to see it.)"
         case .unknown: return base
         }
     }
@@ -822,47 +823,70 @@ struct PolyButtonStyle: ButtonStyle {
 
 // MARK: - tekstfelt uden macOS' adgangskode-popup
 
-/// SecureField/TextField viser macOS' automatiske udfyldning af adgangskoder (en tom, gennemsigtig boks).
-/// Apples anbefaling: contentType .newPassword og ingen automatisk tekstudfyldning.
+/// Et NSSecureTextField (og felter ved siden af) får macOS til at vise nøgleringens login-forslag – på Monterey
+/// kan det ikke slås fra. Derfor er adgangskoden et almindeligt tekstfelt, der selv viser prikker.
 struct NoAutofillField: NSViewRepresentable {
     @Binding var text: String
     var secure: Bool
 
     func makeNSView(context: Context) -> NSTextField {
-        let f: NSTextField = secure ? NSSecureTextField() : NSTextField()
+        let f = NSTextField()
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
         f.font = .systemFont(ofSize: 13)
         f.textColor = NSColor(Theme.text)
         f.isAutomaticTextCompletionEnabled = false
-        if #available(macOS 14.0, *) {
-            f.contentType = secure ? .newPassword : nil
-        }
+        f.cell?.isScrollable = true
+        f.cell?.wraps = false
         f.delegate = context.coordinator
-        f.stringValue = text
+        f.stringValue = secure ? Coordinator.dots(text.count) : text
         return f
     }
 
     func updateNSView(_ f: NSTextField, context: Context) {
-        if f.stringValue != text { f.stringValue = text }
+        context.coordinator.text = $text
+        let shown = secure ? Coordinator.dots(text.count) : text
+        if f.stringValue != shown && f.currentEditor() == nil { f.stringValue = shown }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, secure: secure) }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
+        static let dot: Character = "•"
+        static func dots(_ n: Int) -> String { String(repeating: dot, count: n) }
+
         var text: Binding<String>
-        init(text: Binding<String>) { self.text = text }
+        let secure: Bool
+        init(text: Binding<String>, secure: Bool) { self.text = text; self.secure = secure }
+
         func controlTextDidChange(_ n: Notification) {
-            if let f = n.object as? NSTextField { text.wrappedValue = f.stringValue }
+            guard let f = n.object as? NSTextField else { return }
+            guard secure else { text.wrappedValue = f.stringValue; return }
+
+            // feltet viser prikker for de gamle tegn + det nye, man har skrevet/indsat
+            let old = Array(text.wrappedValue)
+            let shown = Array(f.stringValue)
+            var p = 0                                   // uændrede prikker forrest
+            while p < shown.count && p < old.count && shown[p] == Self.dot { p += 1 }
+            var s = 0                                   // uændrede prikker bagerst
+            while s < old.count - p && s < shown.count - p && shown[shown.count - 1 - s] == Self.dot { s += 1 }
+            let inserted = shown[p..<(shown.count - s)].filter { $0 != Self.dot }
+            let real = String(old[0..<p]) + String(inserted) + String(old[(old.count - s)...])
+            text.wrappedValue = real
+
+            // vis kun prikker, og sæt markøren efter det indskrevne
+            let caret = p + inserted.count
+            f.stringValue = Self.dots(real.count)
+            f.currentEditor()?.selectedRange = NSRange(location: caret, length: 0)
         }
     }
 }
 
-
 /// lille mærke til højre i port-feltet: grønt flueben (åben), rødt kryds (lukket), snurrer (tester)
 private struct PortBadge: View {
     let status: AppModel.PortStatus
+    var detail: String = ""
     var body: some View {
         Group {
             switch status {
@@ -874,7 +898,10 @@ private struct PortBadge: View {
                     .help("port closed")
             case .checking:
                 ProgressView().controlSize(.mini)
-            case .failed, .unknown:
+            case .failed:
+                Text("?").font(.system(size: 11, weight: .bold)).foregroundColor(Color(hex: 0xa86a10))
+                    .help(detail.isEmpty ? "the port test could not be reached" : detail)
+            case .unknown:
                 EmptyView()
             }
         }

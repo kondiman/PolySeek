@@ -31,6 +31,8 @@ struct PolySeekApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+    /// hovedvinduet – huskes, så det kan hentes frem, også når det er skjult med ⌘W
+    private weak var mainWindow: NSWindow?
 
     private var keyMonitor: Any?
 
@@ -55,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// den røde knap skjuler også vinduet, så søgning og hentninger bevares
     private func minimizeInsteadOfClose() {
         for w in NSApp.windows where w.canBecomeMain {
+            mainWindow = w
             if let b = w.standardWindowButton(.closeButton) {
                 b.target = self
                 b.action = #selector(minimizeWindow(_:))
@@ -68,10 +71,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// klik på ikonet i dock'en henter vinduet frem igen
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        for w in NSApp.windows where w.isMiniaturized { w.deminiaturize(nil) }
-        NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+        showMainWindow()
+        return false            // vi har selv vist vinduet – swiftui skal ikke lave et nyt
+    }
+
+    private func showMainWindow() {
+        guard let w = mainWindow ?? NSApp.windows.first(where: { $0.styleMask.contains(.titled) && !($0 is NSPanel) }) else { return }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

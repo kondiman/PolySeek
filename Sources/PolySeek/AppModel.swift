@@ -80,6 +80,8 @@ final class AppModel: ObservableObject {
     /// porttest via soulseeks egen tjeneste (slsknet.org/porttest.php)
     enum PortStatus: Equatable { case unknown, checking, open, closed, failed }
     @Published private(set) var portStatus: PortStatus = .unknown
+    /// soulseeks eget svar (vises ved "?")
+    @Published private(set) var portDetail = ""
 
     func checkPort() {
         let port = settings.port
@@ -90,15 +92,22 @@ final class AppModel: ObservableObject {
             c.queryItems = [URLQueryItem(name: "port", value: String(port))]
             var req = URLRequest(url: c.url!)
             req.timeoutInterval = 20
-            req.setValue("PolySeek/0.3", forHTTPHeaderField: "User-Agent")
+            req.setValue("Mozilla/5.0 (Macintosh) PolySeek/0.3", forHTTPHeaderField: "User-Agent")
             do {
                 let (data, _) = try await URLSession.shared.data(for: req)
-                let text = (String(data: data, encoding: .utf8) ?? "").lowercased()
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                // fjern html og find selve linjen: "port: 50500/tcp open" eller "... closed"
+                let plain = raw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
                 guard port == self.settings.port else { return }      // porten er skiftet imens
-                if text.contains("closed") { self.portStatus = .closed }
-                else if text.contains("open") { self.portStatus = .open }
+                self.portDetail = String(plain.prefix(200))
+                let low = plain.lowercased()
+                if low.range(of: "\(port)/tcp open") != nil { self.portStatus = .open }
+                else if low.range(of: "\(port)/tcp closed") != nil { self.portStatus = .closed }
                 else { self.portStatus = .failed }
             } catch {
+                self.portDetail = error.localizedDescription
                 self.portStatus = .failed
             }
         }
