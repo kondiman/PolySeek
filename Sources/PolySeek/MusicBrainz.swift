@@ -40,14 +40,29 @@ enum MusicBrainz {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 15
         // MusicBrainz kræver en beskrivende User-Agent
-        c.httpAdditionalHeaders = ["User-Agent": "PolySeek/0.1 (personlig macOS-app)", "Accept": "application/json"]
+        // MusicBrainz kræver navn, version og en kontakt – ellers bliver man afvist
+        c.httpAdditionalHeaders = ["User-Agent": "PolySeek/0.3 ( https://github.com/kondiman/PolySeek )", "Accept": "application/json"]
         return URLSession(configuration: c)
     }()
 
+    /// henter med op til 3 forsøg, hvis MusicBrainz har travlt (503) eller forbindelsen hikker
     private static func get<T: Decodable>(_ url: URL) async throws -> T {
-        let (data, resp) = try await session.data(from: url)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(T.self, from: data)
+        var lastError: Error = URLError(.badServerResponse)
+        for attempt in 0..<3 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
+            do {
+                let (data, resp) = try await session.data(from: url)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 { return try JSONDecoder().decode(T.self, from: data) }
+                lastError = URLError(.badServerResponse)
+                if code != 503 && code != 429 { break }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     private static let typeNames: [String: String] = [

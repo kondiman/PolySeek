@@ -65,6 +65,15 @@ final class AppModel: ObservableObject {
     // Albumlisten fra MusicBrainz
     @Published private(set) var albumSuggestions: [MBAlbum] = []
     @Published private(set) var loadingAlbums = false
+    @Published private(set) var albumsFailed = false
+    /// husk listen et stykke tid (discogs: højst 6 timer – vi bruger 3)
+    private var albumCache: [String: (albums: [MBAlbum], source: AlbumSource, at: Date)] = [:]
+    private static let cacheLife: TimeInterval = 3 * 3600
+
+    /// hvor albumlisten kommer fra – vises under listen med link
+    enum AlbumSource: Equatable { case discogs(URL?), musicbrainz }
+    @Published private(set) var albumSource: AlbumSource?
+    private var albumsFor = ""
 
     @Published var showSettings = false
     @Published private(set) var settings = AppSettings.load()
@@ -103,8 +112,14 @@ final class AppModel: ObservableObject {
     }
 
     /// gem og forbind igen (fra settings)
-    func apply(username: String, password: String, settings new: AppSettings) async {
+    func apply(username: String, password: String, settings new: AppSettings, discogsToken: String) async {
         Keychain.save(username: username, password: password)
+        if (Discogs.token ?? "") != discogsToken {
+            Discogs.token = discogsToken
+            albumCache = [:]          // ny kilde: hent albumlister på ny
+            albumSuggestions = []
+            albumsFor = ""
+        }
         new.save()
         settings = new
         showSettings = false
@@ -347,15 +362,58 @@ final class AppModel: ObservableObject {
     private func artistChanged() {
         albumTask?.cancel()
         albumSuggestions = []
+        albumsFailed = false
+        albumsFor = ""
+        loadingAlbums = false
         let name = artist.trimmingCharacters(in: .whitespaces)
-        guard name.count >= 2 else { loadingAlbums = false; return }
+        guard name.count >= 2 else { return }
+        loadAlbums(for: name, delay: 700_000_000)   // vent til man er færdig med at skrive
+    }
+
+    /// kaldes når man klikker i album-feltet: henter listen, hvis den mangler
+    func loadAlbumsIfNeeded() {
+        let name = artist.trimmingCharacters(in: .whitespaces)
+        guard name.count >= 2, albumsFor != name.lowercased() || albumSuggestions.isEmpty, !loadingAlbums else { return }
+        loadAlbums(for: name, delay: 0)
+    }
+
+    private func loadAlbums(for name: String, delay: UInt64) {
+        let key = name.lowercased()
+        if let cached = albumCache[key], !cached.albums.isEmpty, Date().timeIntervalSince(cached.at) < Self.cacheLife {
+            albumSuggestions = cached.albums
+            albumSource = cached.source
+            albumsFor = key
+            albumsFailed = false
+            return
+        }
+        albumTask?.cancel()
+        loadingAlbums = false
         albumTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 700_000_000)   // vent til man er færdig med at skrive
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             guard !Task.isCancelled, let self = self else { return }
             self.loadingAlbums = true
-            let list = (try? await MusicBrainz.albums(for: name)) ?? []
-            guard !Task.isCancelled else { return }
-            self.albumSuggestions = list
+            self.albumsFailed = false
+            do {
+                // discogs hvis der er en token, ellers musicbrainz
+                let list: [MBAlbum]
+                let source: AlbumSource
+                if let token = Discogs.token {
+                    let r = try await Discogs.albums(for: name, token: token)
+                    list = r.albums
+                    source = .discogs(r.page)
+                } else {
+                    list = try await MusicBrainz.albums(for: name)
+                    source = .musicbrainz
+                }
+                guard !Task.isCancelled else { return }
+                self.albumSuggestions = list
+                self.albumSource = source
+                self.albumsFor = key
+                if !list.isEmpty { self.albumCache[key] = (list, source, Date()) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.albumsFailed = true
+            }
             self.loadingAlbums = false
         }
     }

@@ -184,7 +184,7 @@ private struct AlbumField: View {
         return list.filter { Ranking.normalize($0.title).contains(q) }
     }
 
-    private var showList: Bool { (focused || hoveringList) && (!filtered.isEmpty || model.loadingAlbums) }
+    private var showList: Bool { (focused || hoveringList) && (!filtered.isEmpty || model.loadingAlbums || model.albumsFailed) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -197,6 +197,7 @@ private struct AlbumField: View {
             }
             .padding(.leading, 11)
         }
+        .onChange(of: focused) { f in if f { model.loadAlbumsIfNeeded() } }
         .overlay(alignment: .topLeading) {
             if showList {
                 list
@@ -208,7 +209,14 @@ private struct AlbumField: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if filtered.isEmpty {
+            if model.albumsFailed && filtered.isEmpty {
+                Button { model.loadAlbumsIfNeeded() } label: {
+                    Text("could not load releases – click to try again")
+                        .font(Theme.font(11)).foregroundColor(Theme.secondary).padding(10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else if filtered.isEmpty {
                 Text("loading releases …").font(Theme.font(11)).foregroundColor(Theme.secondary).padding(10)
             } else {
                 ScrollView {
@@ -224,6 +232,7 @@ private struct AlbumField: View {
                     .padding(.vertical, 4)
                 }
                 .frame(maxHeight: 288)
+                sourceLine
             }
         }
         .frame(width: 300)
@@ -231,6 +240,34 @@ private struct AlbumField: View {
         .background(RoundedRectangle(cornerRadius: 3).fill(Color(hex: 0xf3f3f1)))
         .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+    }
+}
+
+private extension AlbumField {
+    /// discogs kræver "data provided by discogs" med link lige ved dataene
+    @ViewBuilder var sourceLine: some View {
+        switch model.albumSource {
+        case .discogs(let url)?:
+            footer(text: "data provided by discogs", url: url ?? URL(string: "https://www.discogs.com")!)
+        case .musicbrainz?:
+            footer(text: "data from musicbrainz", url: URL(string: "https://musicbrainz.org")!)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    func footer(text: String, url: URL) -> some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack {
+                Link(text, destination: url)
+                    .font(Theme.font(10))
+                    .foregroundColor(Theme.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+        }
     }
 }
 
@@ -595,6 +632,7 @@ struct SettingsView: View {
     @State private var downloadFolder = AppSettings.defaultDownloads
     @State private var shareEnabled = false
     @State private var shareFolder: URL?
+    @State private var discogsToken = Discogs.token ?? ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -610,6 +648,12 @@ struct SettingsView: View {
             }
             .padding(.top, 12)
             note("open the same tcp port in your router for the best connections. close soulseekqt while poly seek runs.")
+
+            HLine().padding(.top, 16)
+            SectionTitle(text: "album list").padding(.top, 16)
+            labeled("discogs token (optional)") { plainField(TextField("", text: $discogsToken)) }
+                .padding(.top, 12)
+            note("with a free token from discogs.com › settings › developers the album list comes from discogs (more eps, 12\"s and white labels). without one, musicbrainz is used. poly seek uses discogs' api but is not affiliated with, sponsored or endorsed by discogs.")
 
             HLine().padding(.top, 16)
             SectionTitle(text: "download to").padding(.top, 16)
@@ -652,7 +696,7 @@ struct SettingsView: View {
                     s.downloadFolder = downloadFolder
                     s.shareEnabled = shareEnabled && shareFolder != nil
                     s.shareFolder = shareFolder
-                    Task { await model.apply(username: username, password: password, settings: s) }
+                    Task { await model.apply(username: username, password: password, settings: s, discogsToken: discogsToken) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(username.isEmpty || password.isEmpty)

@@ -41,18 +41,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.lockWindows()
             self.minimizeInsteadOfClose()
         }
-        // ⌘W lægger vinduet i dock'en i stedet for at lukke det – kun ⌘Q afslutter
+        // ⌘W skjuler vinduet (alt kører videre) – ⌘M minimerer – kun ⌘Q afslutter
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else { return event }
             guard let w = NSApp.keyWindow else { return event }
             if w.sheetParent != nil || w.attachedSheet != nil { return event }   // lad settings-arket være i fred
-            w.miniaturize(nil)
+            w.orderOut(nil)
             return nil
         }
     }
 
-    /// den røde knap minimerer også, så vinduet aldrig lukkes ved et uheld
+    /// den røde knap skjuler også vinduet, så søgning og hentninger bevares
     private func minimizeInsteadOfClose() {
         for w in NSApp.windows where w.canBecomeMain {
             if let b = w.standardWindowButton(.closeButton) {
@@ -63,13 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func minimizeWindow(_ sender: NSButton) {
-        sender.window?.miniaturize(nil)
+        sender.window?.orderOut(nil)
     }
 
     /// klik på ikonet i dock'en henter vinduet frem igen
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         for w in NSApp.windows where w.isMiniaturized { w.deminiaturize(nil) }
         NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         return true
     }
 
