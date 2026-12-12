@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// links, der kommer før vinduet og modellen er klar (fx når appen startes af et link)
     private var pendingLinks: [PolySeekLink] = []
     /// hovedvinduet – huskes, så det kan hentes frem, også når det er skjult med ⌘W
-    private weak var mainWindow: NSWindow?
+    private var mainWindow: NSWindow?
 
     private var keyMonitor: Any?
 
@@ -54,7 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" else { return event }
             guard let w = NSApp.keyWindow else { return event }
             if w.sheetParent != nil || w.attachedSheet != nil { return event }   // lad settings-arket være i fred
-            w.orderOut(nil)
+            // skjul hele appen (som ⌘H) – macOS henter den altid frem igen ved klik i dock'en
+            NSApp.hide(nil)
             return nil
         }
     }
@@ -71,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func minimizeWindow(_ sender: NSButton) {
-        sender.window?.orderOut(nil)
+        NSApp.hide(nil)
     }
 
     /// klik på ikonet i dock'en henter vinduet frem igen
@@ -106,10 +107,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showMainWindow() {
-        guard let w = mainWindow ?? NSApp.windows.first(where: { $0.styleMask.contains(.titled) && !($0 is NSPanel) }) else { return }
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        guard let w = mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
         if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

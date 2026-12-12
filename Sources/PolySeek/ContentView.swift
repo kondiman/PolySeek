@@ -1038,18 +1038,18 @@ private struct WishRow: View {
 private struct WishCover: View {
     let url: URL?
     private let size: CGFloat = 22
+    @State private var image: NSImage?
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 2).fill(Theme.line.opacity(0.45))
-            if let url = url {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image { img.resizable().scaledToFill() }
-                }
+            if let img = image {
+                Image(nsImage: img).resizable().scaledToFill()
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 2))
         .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.black.opacity(0.12), lineWidth: 0.5))
+        .task(id: url) { image = await CoverCache.image(for: url) }
     }
 }
