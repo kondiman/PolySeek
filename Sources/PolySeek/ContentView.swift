@@ -986,7 +986,7 @@ private struct WishlistPanel: View {
         .background(RoundedRectangle(cornerRadius: 4).fill(Theme.front))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.2), radius: 14, y: 8)
-        .onAppear { focused = true }
+        .onAppear { focused = true; model.fillMissingCovers() }
         .onExitCommand { model.showWishlist = false }
     }
 
@@ -1003,7 +1003,7 @@ private struct WishRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Circle().fill(Theme.greenTop).frame(width: 7, height: 7).opacity(hover ? 1 : 0)
+            WishCover(url: item.cover.flatMap(URL.init(string:)))
             Text(item.display.lowercased())
                 .font(Theme.font(12, hover ? .semibold : .regular))
                 .foregroundColor(hover ? Theme.text : Theme.secondary)
@@ -1021,7 +1021,7 @@ private struct WishRow: View {
             .opacity(hover ? 1 : 0.35)
             .help("remove from list")
         }
-        .frame(height: 24)
+        .frame(height: 26)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(count: 2) { model.searchWish(item) }
@@ -1032,4 +1032,24 @@ private struct WishRow: View {
         f.dateFormat = "d/M"
         return f
     }()
+}
+
+/// mini-forside, kun lidt højere end teksten
+private struct WishCover: View {
+    let url: URL?
+    private let size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2).fill(Theme.line.opacity(0.45))
+            if let url = url {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image { img.resizable().scaledToFill() }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 2))
+        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.black.opacity(0.12), lineWidth: 0.5))
+    }
 }

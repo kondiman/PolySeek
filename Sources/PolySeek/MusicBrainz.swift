@@ -41,7 +41,7 @@ enum MusicBrainz {
         c.timeoutIntervalForRequest = 15
         // MusicBrainz kræver en beskrivende User-Agent
         // MusicBrainz kræver navn, version og en kontakt – ellers bliver man afvist
-        c.httpAdditionalHeaders = ["User-Agent": "PolySeek/0.3 ( https://github.com/kondiman/PolySeek )", "Accept": "application/json"]
+        c.httpAdditionalHeaders = ["User-Agent": "PolySeek/0.4 ( https://github.com/kondiman/PolySeek )", "Accept": "application/json"]
         return URLSession(configuration: c)
     }()
 
@@ -110,5 +110,32 @@ enum MusicBrainz {
             let ya = $0.year.isEmpty ? "9999" : $0.year, yb = $1.year.isEmpty ? "9999" : $1.year
             return ya == yb ? $0.title < $1.title : ya < yb
         }
+    }
+
+    private struct RGSearch: Decodable {
+        struct RG: Decodable { let id: String; let score: Int? }
+        let releaseGroups: [RG]
+        enum CodingKeys: String, CodingKey { case releaseGroups = "release-groups" }
+    }
+
+    /// lille forside til huskelisten: find albummet og brug Cover Art Archives thumbnail
+    static func coverURL(artist: String, album: String) async -> URL? {
+        guard !album.isEmpty else { return nil }
+        func esc(_ s: String) -> String { s.replacingOccurrences(of: "\"", with: "") }
+        var c = URLComponents(string: "https://musicbrainz.org/ws/2/release-group/")!
+        c.queryItems = [URLQueryItem(name: "query", value: "releasegroup:\"\(esc(album))\" AND artist:\"\(esc(artist))\""),
+                        URLQueryItem(name: "fmt", value: "json"),
+                        URLQueryItem(name: "limit", value: "3")]
+        guard let found: RGSearch = try? await get(c.url!) else { return nil }
+        for rg in found.releaseGroups where (rg.score ?? 0) >= 80 {
+            let url = URL(string: "https://coverartarchive.org/release-group/\(rg.id)/front-250")!
+            var req = URLRequest(url: url)
+            req.httpMethod = "HEAD"
+            if let (_, resp) = try? await session.data(for: req),
+               let code = (resp as? HTTPURLResponse)?.statusCode, code < 400 {
+                return url
+            }
+        }
+        return nil
     }
 }

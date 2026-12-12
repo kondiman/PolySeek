@@ -7,6 +7,7 @@ struct WishItem: Identifiable, Codable, Equatable {
     var album: String
     var added = Date()
     var fromDiscogs = false
+    var cover: String? = nil      // lille forside (fra discogs-siden eller cover art archive)
 
     var display: String { album.isEmpty ? artist : artist + " – " + album }
 }
@@ -33,6 +34,7 @@ struct PolySeekLink {
     let action: Action
     let artist: String
     let album: String
+    let cover: String?
 
     init?(_ url: URL) {
         guard url.scheme?.lowercased() == "polyseek",
@@ -48,6 +50,8 @@ struct PolySeekLink {
         }
         artist = value("artist")
         album = value("album")
+        let c = value("cover")
+        cover = c.hasPrefix("https://") ? c : nil
         guard !artist.isEmpty || !album.isEmpty else { return nil }
     }
 }

@@ -81,13 +81,43 @@ final class AppModel: ObservableObject {
     @Published var showWishlist = false
     @Published private(set) var wishlist: [WishItem] = WishStore.load()
 
-    func addWish(artist: String, album: String, fromDiscogs: Bool = false) {
+    func addWish(artist: String, album: String, fromDiscogs: Bool = false, cover: String? = nil) {
         let a = artist.trimmingCharacters(in: .whitespaces), b = album.trimmingCharacters(in: .whitespaces)
         guard !a.isEmpty || !b.isEmpty else { return }
         // samme album skal ikke stå to gange
         if wishlist.contains(where: { $0.artist.lowercased() == a.lowercased() && $0.album.lowercased() == b.lowercased() }) { return }
-        wishlist.insert(WishItem(artist: a, album: b, fromDiscogs: fromDiscogs), at: 0)
+        let item = WishItem(artist: a, album: b, fromDiscogs: fromDiscogs, cover: cover)
+        wishlist.insert(item, at: 0)
         WishStore.save(wishlist)
+        if cover == nil { findCover(for: item) }
+    }
+
+    /// slå forsiden op i baggrunden, hvis den ikke kom med fra discogs
+    private func findCover(for item: WishItem) {
+        Task {
+            guard let url = await MusicBrainz.coverURL(artist: item.artist, album: item.album),
+                  let i = wishlist.firstIndex(where: { $0.id == item.id }) else { return }
+            wishlist[i].cover = url.absoluteString
+            WishStore.save(wishlist)
+        }
+    }
+
+    /// ældre linjer uden forside får en ved næste åbning (en ad gangen, MusicBrainz vil have ro)
+    private var coverSweepDone = false
+    func fillMissingCovers() {
+        guard !coverSweepDone else { return }
+        coverSweepDone = true
+        let missing = wishlist.filter { $0.cover == nil && !$0.album.isEmpty }
+        Task {
+            for item in missing {
+                if let url = await MusicBrainz.coverURL(artist: item.artist, album: item.album),
+                   let i = wishlist.firstIndex(where: { $0.id == item.id }) {
+                    wishlist[i].cover = url.absoluteString
+                    WishStore.save(wishlist)
+                }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+        }
     }
 
     /// fritekst fra feltet i huskelisten: "kunstner – album" (eller kun kunstner)
@@ -118,7 +148,7 @@ final class AppModel: ObservableObject {
 
     func handle(_ link: PolySeekLink) {
         switch link.action {
-        case .add: addWish(artist: link.artist, album: link.album, fromDiscogs: true)
+        case .add: addWish(artist: link.artist, album: link.album, fromDiscogs: true, cover: link.cover)
         case .search: openSearch(artist: link.artist, album: link.album)
         }
     }
