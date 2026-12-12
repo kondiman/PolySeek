@@ -50,8 +50,8 @@ struct PolySeekLink {
         }
         artist = value("artist")
         album = value("album")
-        let c = value("cover")
-        cover = c.hasPrefix("https://") ? c : nil
+        let coverText = value("cover")
+        cover = coverText.hasPrefix("https://") ? coverText : nil
         guard !artist.isEmpty || !album.isEmpty else { return nil }
     }
 }
