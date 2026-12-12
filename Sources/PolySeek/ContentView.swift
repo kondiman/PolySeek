@@ -26,6 +26,15 @@ struct ContentView: View {
         .frame(width: PolySeekApp.size.width, height: PolySeekApp.size.height, alignment: .topLeading)
         .background(Theme.front.ignoresSafeArea())
         .foregroundColor(Theme.text)
+        .overlay(alignment: .topLeading) {
+            if model.showWishlist {
+                WishlistPanel()
+                    .padding(.leading, 28 + 240)
+                    .padding(.top, 34 + 52 + 6)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: model.showWishlist)
         .sheet(isPresented: $model.showSettings) { SettingsView() }
         .task { await model.boot() }
     }
@@ -43,7 +52,11 @@ private struct Header: View {
                 Text("soulseek search").font(Theme.font(12)).foregroundColor(Theme.secondary).fixedSize()
             }
             .frame(width: 240, alignment: .leading)
+            // lufthullerne åbner huskelisten
             Vents()
+                .contentShape(Rectangle())
+                .onTapGesture { model.showWishlist.toggle() }
+                .help(model.wishlist.isEmpty ? "list" : "list · \(model.wishlist.count)")
             Spacer(minLength: 16)
             Button { model.showSettings = true } label: {
                 HStack(spacing: 8) {
@@ -907,4 +920,116 @@ private struct PortBadge: View {
         }
         .frame(width: 14)
     }
+}
+
+
+// MARK: - huskeliste
+
+private struct WishlistPanel: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var newText = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionTitle(text: "list")
+                Text(model.wishlist.isEmpty ? "" : "\(model.wishlist.count)")
+                    .font(Theme.font(12)).foregroundColor(Theme.faint)
+                Spacer()
+                Text("double-click to search").font(Theme.font(11)).foregroundColor(Theme.secondary)
+                Button { model.showWishlist = false } label: {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundColor(Theme.secondary)
+                        .frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 8)
+            }
+
+            // skriv selv: "kunstner – album"
+            HStack(spacing: 10) {
+                TextField("artist – album", text: $newText)
+                    .focused($focused)
+                    .textFieldStyle(.plain)
+                    .font(Theme.font(13))
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(RoundedRectangle(cornerRadius: 3).fill(Theme.field))
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.line, lineWidth: 1))
+                    .onSubmit(add)
+                Button(action: add) { SquareKey(on: !newText.isEmpty) }
+                    .buttonStyle(.plain)
+                    .help("add to list")
+                    .disabled(newText.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(.top, 12)
+
+            HLine().padding(.top, 12)
+
+            if model.wishlist.isEmpty {
+                Text("nothing yet – type above, or use + list on discogs")
+                    .font(Theme.font(11)).foregroundColor(Theme.faint)
+                    .padding(.vertical, 14)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.wishlist) { item in WishRow(item: item) }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: 340)
+            }
+        }
+        .padding(18)
+        .frame(width: 470)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(RoundedRectangle(cornerRadius: 4).fill(Theme.front))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.2), radius: 14, y: 8)
+        .onAppear { focused = true }
+        .onExitCommand { model.showWishlist = false }
+    }
+
+    private func add() {
+        model.addWish(text: newText)
+        newText = ""
+    }
+}
+
+private struct WishRow: View {
+    @EnvironmentObject private var model: AppModel
+    let item: WishItem
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Theme.greenTop).frame(width: 7, height: 7).opacity(hover ? 1 : 0)
+            Text(item.display.lowercased())
+                .font(Theme.font(12, hover ? .semibold : .regular))
+                .foregroundColor(hover ? Theme.text : Theme.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if item.fromDiscogs {
+                Text("discogs").font(Theme.font(9.5)).foregroundColor(Theme.faint)
+            }
+            Text(Self.date.string(from: item.added)).font(Theme.font(10.5)).foregroundColor(Theme.faint).monospacedDigit()
+            Button { model.removeWish(item) } label: {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundColor(Theme.secondary)
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hover ? 1 : 0.35)
+            .help("remove from list")
+        }
+        .frame(height: 24)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture(count: 2) { model.searchWish(item) }
+    }
+
+    private static let date: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "d/M"
+        return f
+    }()
 }

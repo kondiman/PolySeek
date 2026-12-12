@@ -78,13 +78,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>PolySeek</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
+  <key>CFBundleShortVersionString</key><string>0.4</string>
   <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSDesktopFolderUsageDescription</key><string>PolySeek saves downloads in the folder you choose.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>PolySeek saves downloads in the folder you choose.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>PolySeek saves downloads in the folder you choose.</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>dk.polyseek.link</string>
+    <key>CFBundleURLSchemes</key><array><string>polyseek</string></array>
+  </dict></array>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>PolySeekEngine</key><string>slskd $TAG</string>
 </dict></plist>

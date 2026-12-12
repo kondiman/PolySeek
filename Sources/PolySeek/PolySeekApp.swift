@@ -18,6 +18,7 @@ struct PolySeekApp: App {
                 .onAppear { appDelegate.model = model }
         }
         .windowStyle(.hiddenTitleBar)
+        .handlesExternalEvents(matching: [])     // polyseek://-links må ikke åbne et nyt vindue
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appSettings) {
@@ -30,7 +31,11 @@ struct PolySeekApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    weak var model: AppModel? {
+        didSet { flushLinks() }
+    }
+    /// links, der kommer før vinduet og modellen er klar (fx når appen startes af et link)
+    private var pendingLinks: [PolySeekLink] = []
     /// hovedvinduet – huskes, så det kan hentes frem, også når det er skjult med ⌘W
     private weak var mainWindow: NSWindow?
 
@@ -70,6 +75,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// klik på ikonet i dock'en henter vinduet frem igen
+    /// polyseek://search og polyseek://add fra discogs-udvidelsen
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let links = urls.compactMap(PolySeekLink.init)
+        guard !links.isEmpty else { return }
+        pendingLinks += links
+        flushLinks()
+    }
+
+    private func flushLinks() {
+        guard let model = model, !pendingLinks.isEmpty else { return }
+        let links = pendingLinks
+        pendingLinks = []
+        var searched = false
+        for link in links {
+            model.handle(link)
+            if link.action == .search { searched = true }
+        }
+        if searched {
+            showMainWindow()
+        } else {
+            // "+ list": læg på listen og giv fokus tilbage til browseren
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { NSApp.hide(nil) }
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()
         return false            // vi har selv vist vinduet – swiftui skal ikke lave et nyt

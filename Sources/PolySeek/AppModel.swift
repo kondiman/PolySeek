@@ -77,6 +77,71 @@ final class AppModel: ObservableObject {
 
     @Published var showSettings = false
 
+    // MARK: huskeliste (åbnes ved klik på lufthullerne)
+    @Published var showWishlist = false
+    @Published private(set) var wishlist: [WishItem] = WishStore.load()
+
+    func addWish(artist: String, album: String, fromDiscogs: Bool = false) {
+        let a = artist.trimmingCharacters(in: .whitespaces), b = album.trimmingCharacters(in: .whitespaces)
+        guard !a.isEmpty || !b.isEmpty else { return }
+        // samme album skal ikke stå to gange
+        if wishlist.contains(where: { $0.artist.lowercased() == a.lowercased() && $0.album.lowercased() == b.lowercased() }) { return }
+        wishlist.insert(WishItem(artist: a, album: b, fromDiscogs: fromDiscogs), at: 0)
+        WishStore.save(wishlist)
+    }
+
+    /// fritekst fra feltet i huskelisten: "kunstner – album" (eller kun kunstner)
+    func addWish(text: String) {
+        // del kun ved bindestreg med mellemrum omkring, så fx "jay-z" bevares
+        let t = text.trimmingCharacters(in: .whitespaces)
+        if let r = t.range(of: #"\s[–—-]\s"#, options: .regularExpression) {
+            addWish(artist: String(t[..<r.lowerBound]), album: String(t[r.upperBound...]))
+        } else {
+            addWish(artist: t, album: "")
+        }
+    }
+
+    func removeWish(_ item: WishItem) {
+        wishlist.removeAll { $0.id == item.id }
+        WishStore.save(wishlist)
+    }
+
+    /// dobbeltklik på huskelisten: sæt felterne og søg
+    func searchWish(_ item: WishItem) {
+        showWishlist = false
+        openSearch(artist: item.artist, album: item.album)
+    }
+
+    // MARK: links fra discogs-udvidelsen
+
+    private var pendingSearch = false
+
+    func handle(_ link: PolySeekLink) {
+        switch link.action {
+        case .add: addWish(artist: link.artist, album: link.album, fromDiscogs: true)
+        case .search: openSearch(artist: link.artist, album: link.album)
+        }
+    }
+
+    /// udfyld felterne og søg – venter selv, hvis motoren ikke er klar endnu
+    func openSearch(artist a: String, album b: String) {
+        artist = a
+        album = b
+        track = ""
+        fieldsUsed = false
+        if canSearch {
+            Task { await search() }
+        } else {
+            pendingSearch = true
+        }
+    }
+
+    private func runPendingSearch() {
+        guard pendingSearch, canSearch else { return }
+        pendingSearch = false
+        Task { await search() }
+    }
+
     /// porttest via soulseeks egen tjeneste (slsknet.org/porttest.php)
     enum PortStatus: Equatable { case unknown, checking, open, closed, failed }
     @Published private(set) var portStatus: PortStatus = .unknown
@@ -143,6 +208,7 @@ final class AppModel: ObservableObject {
         if let login = Keychain.load() {
             await engine.start(username: login.username, password: login.password, settings: settings)
             checkPort()
+            runPendingSearch()
         } else {
             showSettings = true
         }
@@ -163,6 +229,7 @@ final class AppModel: ObservableObject {
         portStatus = .unknown
         await engine.start(username: username, password: password, settings: new)
         checkPort()
+        runPendingSearch()
     }
 
     /// ny kunstner: tøm artist, album og title, så man starter forfra

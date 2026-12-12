@@ -35,3 +35,8 @@ xattr -dr com.apple.quarantine /Applications/PolySeek.app
 - `Ranking.swift`: filtre og point · `MusicBrainz.swift`: albumlisten · `Settings.swift`: indstillinger
 
 slskd er open source under AGPL-3.0. Hvad du henter, er dit eget ansvar.
+
+
+## Huskeliste og Discogs (0.4)
+- Klik på **lufthullerne** øverst for at åbne huskelisten. Skriv "kunstner – album" og tryk retur for at tilføje. Dobbeltklik på en linje for at søge, × for at fjerne. Esc lukker.
+- Mappen `chrome-extension` er en Chrome-udvidelse til discogs.com med to taster: **pile ned** søger i PolySeek, **pen** lægger albummet på huskelisten. Se `chrome-extension/README.md`.
